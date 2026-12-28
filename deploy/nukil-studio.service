@@ -1,0 +1,19 @@
+[Unit]
+Description=Nukil Studio Web UI & Pipeline Worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/nukil/studio/backend
+Environment=NUKIL_ENV_FILE=/home/ubuntu/nukil/studio/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/ubuntu/nukil/studio/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=always
+RestartSec=5
+MemoryHigh=3200M
+MemoryMax=3800M
+
+[Install]
+WantedBy=multi-user.target

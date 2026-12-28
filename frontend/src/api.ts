@@ -1,0 +1,263 @@
+import type {
+  ClipMeta,
+  ContentItem,
+  CreatorItem,
+  HealthInfo,
+  Job,
+  Niche,
+  PlatformTarget,
+  ScanItem,
+  ScheduleConfig,
+  SocialStatusResponse,
+  TikTokCreatorInfo,
+  TikTokPublishPayload,
+  TikTokPublishStatusData,
+} from "./types";
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      msg = data.detail || msg;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(msg);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  health: () => req<HealthInfo>("/api/health"),
+
+  scan: (niche: Niche, days = 2) =>
+    req<{ niche: Niche; days: number; items: ScanItem[] }>(`/api/scan?niche=${niche}&days=${days}&limit=20`),
+
+  listJobs: () => req<{ items: Job[] }>("/api/jobs"),
+
+  getJob: (id: string) => req<Job>(`/api/jobs/${id}`),
+
+  createJob: (body: {
+    niche: Niche;
+    source_url: string;
+    video_title?: string;
+    creator_slug?: string;
+    auto_upload: boolean;
+    max_clips: number;
+    cold_open: boolean;
+  }) =>
+    req<Job>("/api/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  deleteJob: (id: string) => req<{ deleted: boolean }>(`/api/jobs/${id}`, { method: "DELETE" }),
+
+  retryJob: (id: string) => req<Job>(`/api/jobs/${id}/retry`, { method: "POST" }),
+
+  stopJob: (id: string) => req<Job>(`/api/jobs/${id}/stop`, { method: "POST" }),
+
+  updateMeta: (id: string, clips: ClipMeta[]) =>
+    req<{ ok: boolean; job: Job }>(`/api/jobs/${id}/meta`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clips }),
+    }),
+
+  improveClip: (id: string, clipId: string, instruction: string) =>
+    req<{ started: boolean; job_id: string; clip_id: string }>(`/api/jobs/${id}/clips/${clipId}/improve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ instruction }),
+    }),
+
+  rerenderClip: (id: string, clipId: string, clip: ClipMeta) =>
+    req<{ started: boolean; job_id: string; clip_id: string }>(`/api/jobs/${id}/clips/${clipId}/rerender`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clip }),
+    }),
+
+  uploadJob: (id: string, platform: "youtube" | "facebook" | "instagram") =>
+    req<{ started: boolean; platform: string }>(`/api/jobs/${id}/upload/${platform}`, {
+      method: "POST",
+    }),
+
+  cleanupJob: (id: string) => req<{ ok: boolean; freed_mb: number }>(`/api/jobs/${id}/cleanup`, { method: "POST" }),
+
+  listSchedules: () => req<{ items: ScheduleConfig[] }>("/api/schedules"),
+
+  updateSchedule: (niche: Niche, body: Omit<ScheduleConfig, "id" | "niche" | "last_run_at">) =>
+    req<ScheduleConfig>(`/api/schedules/${niche}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  runScheduleNow: (niche: Niche) =>
+    req<{ enqueued: boolean; reason?: string; job?: Job }>(`/api/schedules/${niche}/run-now`, {
+      method: "POST",
+    }),
+
+  uploadCookies: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return req<{ ok: boolean; size_bytes: number }>("/api/settings/cookies", {
+      method: "POST",
+      body: fd,
+    });
+  },
+
+  extractBrowserCookies: (browser: string) =>
+    req<{ ok: boolean; browser: string; size_bytes: number }>("/api/settings/cookies/from-browser", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ browser }),
+    }),
+
+  deleteCookies: () => req<{ ok: boolean }>("/api/settings/cookies", { method: "DELETE" }),
+
+  testLlm: () =>
+    req<{ ok: boolean; model?: string; latency_ms?: number; tokens?: number; error?: string }>(
+      "/api/settings/test-llm",
+      { method: "POST" }
+    ),
+
+  listCreators: (niche: Niche) =>
+    req<{ niche: Niche; path: string; items: CreatorItem[] }>(`/api/creators?niche=${niche}`),
+
+  resolveCreatorChannel: (handle: string) =>
+    req<{ channel_id: string; name: string; handle: string; slug: string }>("/api/creators/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ handle }),
+    }),
+
+  createCreator: (niche: Niche, body: CreatorItem) =>
+    req<CreatorItem>(`/api/creators/${niche}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  updateCreator: (niche: Niche, slug: string, body: CreatorItem) =>
+    req<CreatorItem>(`/api/creators/${niche}/${slug}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  toggleCreatorActive: (niche: Niche, slug: string, active: boolean) =>
+    req<CreatorItem>(`/api/creators/${niche}/${slug}/active`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ active }),
+    }),
+
+  deleteCreator: (niche: Niche, slug: string) =>
+    req<{ deleted: boolean }>(`/api/creators/${niche}/${slug}`, { method: "DELETE" }),
+
+  listContents: (params?: { status?: string; niche?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.niche) qs.set("niche", params.niche);
+    const tail = qs.toString() ? `?${qs.toString()}` : "";
+    return req<{ items: ContentItem[] }>(`/api/contents${tail}`);
+  },
+
+  saveFromJob: (jobId: string, clipId?: string) =>
+    req<{ saved: ContentItem[]; count: number }>(`/api/contents/from-job/${jobId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(clipId ? { clip_id: clipId } : {}),
+    }),
+
+  getContent: (contentId: string) => req<ContentItem>(`/api/contents/${contentId}`),
+
+  updateContent: (
+    contentId: string,
+    body: Partial<{
+      title_hook: string;
+      headline: string;
+      caption: string;
+      hashtags: string[];
+      platforms: PlatformTarget[];
+    }>
+  ) =>
+    req<ContentItem>(`/api/contents/${contentId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  scheduleContent: (contentId: string, scheduledAt: string, platforms: PlatformTarget[]) =>
+    req<ContentItem>(`/api/contents/${contentId}/schedule`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scheduled_at: scheduledAt, platforms }),
+    }),
+
+  unscheduleContent: (contentId: string) =>
+    req<ContentItem>(`/api/contents/${contentId}/unschedule`, { method: "POST" }),
+
+  publishContentNow: (contentId: string, platforms?: PlatformTarget[]) =>
+    req<{ started: boolean; content_id: string; platforms: string[] }>(`/api/contents/${contentId}/publish`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(platforms ? { platforms } : {}),
+    }),
+
+  improveContent: (contentId: string, instruction: string) =>
+    req<{ started: boolean; content_id: string; job_id: string; clip_id: string }>(
+      `/api/contents/${contentId}/improve`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ instruction }),
+      }
+    ),
+
+  rerenderContent: (contentId: string, clip: ClipMeta) =>
+    req<{ started: boolean; content_id: string; job_id: string; clip_id: string }>(
+      `/api/contents/${contentId}/rerender`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clip }),
+      }
+    ),
+
+  deleteContent: (contentId: string) =>
+    req<{ deleted: boolean }>(`/api/contents/${contentId}`, { method: "DELETE" }),
+
+  socialStatus: () => req<SocialStatusResponse>("/api/settings/social-status"),
+
+  disconnectTikTok: (niche: Niche) =>
+    req<{ deleted: boolean }>(`/api/tiktok/accounts/${niche}`, { method: "DELETE" }),
+
+  tiktokCreatorInfo: (niche: Niche) =>
+    req<{ ok: boolean; niche: Niche; creator_info: TikTokCreatorInfo }>(
+      `/api/tiktok/creator-info?niche=${niche}`
+    ),
+
+  tiktokPublish: (payload: TikTokPublishPayload) =>
+    req<{ ok: boolean; publish_id: string; video_size: number; total_chunk_count: number }>(
+      "/api/tiktok/publish",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  tiktokPublishStatus: (niche: Niche, publishId: string, contentId?: string) => {
+    const qs = new URLSearchParams({ niche, publish_id: publishId });
+    if (contentId) qs.set("content_id", contentId);
+    return req<{ ok: boolean; data: TikTokPublishStatusData }>(
+      `/api/tiktok/publish/status?${qs.toString()}`
+    );
+  },
+};

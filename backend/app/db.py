@@ -1,0 +1,585 @@
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sqlite3
+import threading
+import uuid
+from typing import Any
+
+from .config import settings
+
+_lock = threading.RLock()
+
+
+def now_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _connect() -> sqlite3.Connection:
+    settings.ensure_dirs()
+    conn = sqlite3.connect(str(settings.db_path), timeout=15.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+def init_db() -> None:
+    with _lock, _connect() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS jobs (
+                id TEXT PRIMARY KEY,
+                niche TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                video_title TEXT DEFAULT '',
+                creator_slug TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'queued',
+                step TEXT DEFAULT 'queued',
+                progress INTEGER NOT NULL DEFAULT 0,
+                auto_upload INTEGER NOT NULL DEFAULT 0,
+                options_json TEXT NOT NULL DEFAULT '{}',
+                workdir TEXT NOT NULL DEFAULT '',
+                result_json TEXT NOT NULL DEFAULT '[]',
+                tokens_used INTEGER NOT NULL DEFAULT 0,
+                error TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS job_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL,
+                ts TEXT NOT NULL,
+                level TEXT NOT NULL DEFAULT 'info',
+                message TEXT NOT NULL,
+                FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_job_logs_job_id ON job_logs(job_id, id);
+
+            CREATE TABLE IF NOT EXISTS schedules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                niche TEXT UNIQUE NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                days TEXT NOT NULL DEFAULT 'sat,sun',
+                hour INTEGER NOT NULL DEFAULT 6,
+                minute INTEGER NOT NULL DEFAULT 0,
+                auto_upload INTEGER NOT NULL DEFAULT 0,
+                max_clips INTEGER NOT NULL DEFAULT 2,
+                last_run_at TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS processed_videos (
+                video_id TEXT PRIMARY KEY,
+                niche TEXT NOT NULL,
+                url TEXT NOT NULL,
+                title TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS contents (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                clip_id TEXT NOT NULL,
+                niche TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'saved',
+                title_hook TEXT NOT NULL DEFAULT '',
+                headline TEXT NOT NULL DEFAULT '',
+                caption TEXT NOT NULL DEFAULT '',
+                hashtags_json TEXT NOT NULL DEFAULT '[]',
+                file TEXT NOT NULL,
+                thumb TEXT NOT NULL DEFAULT '',
+                duration REAL NOT NULL DEFAULT 0,
+                layout TEXT NOT NULL DEFAULT 'face',
+                workdir TEXT NOT NULL,
+                source_url TEXT NOT NULL DEFAULT '',
+                creator_slug TEXT NOT NULL DEFAULT '',
+                creator_name TEXT NOT NULL DEFAULT '',
+                platforms_json TEXT NOT NULL DEFAULT '["youtube","facebook"]',
+                scheduled_at TEXT NOT NULL DEFAULT '',
+                published_at TEXT NOT NULL DEFAULT '',
+                publish_results_json TEXT NOT NULL DEFAULT '{}',
+                clip_json TEXT NOT NULL DEFAULT '{}',
+                error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(job_id, clip_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_contents_status ON contents(status, scheduled_at);
+
+            CREATE TABLE IF NOT EXISTS tiktok_accounts (
+                niche TEXT PRIMARY KEY,
+                open_id TEXT NOT NULL DEFAULT '',
+                union_id TEXT NOT NULL DEFAULT '',
+                display_name TEXT NOT NULL DEFAULT '',
+                username TEXT NOT NULL DEFAULT '',
+                avatar_url TEXT NOT NULL DEFAULT '',
+                scope TEXT NOT NULL DEFAULT '',
+                access_token TEXT NOT NULL,
+                refresh_token TEXT NOT NULL DEFAULT '',
+                expires_at INTEGER NOT NULL DEFAULT 0,
+                refresh_expires_at INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        # Seed default disabled weekend schedules
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO schedules (niche, enabled, days, hour, minute, auto_upload, max_clips)
+            VALUES ('podcast', 0, 'sat,sun', 6, 0, 0, 2)
+            """
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO schedules (niche, enabled, days, hour, minute, auto_upload, max_clips)
+            VALUES ('gaming', 0, 'sat,sun', 7, 30, 0, 2)
+            """
+        )
+
+
+def _row_to_job(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    d["auto_upload"] = bool(d["auto_upload"])
+    try:
+        d["options"] = json.loads(d.pop("options_json") or "{}")
+    except json.JSONDecodeError:
+        d["options"] = {}
+    try:
+        d["clips"] = json.loads(d.pop("result_json") or "[]")
+    except json.JSONDecodeError:
+        d["clips"] = []
+    return d
+
+
+def create_job(
+    job_id: str,
+    niche: str,
+    source_url: str,
+    auto_upload: bool = False,
+    options: dict[str, Any] | None = None,
+    video_title: str = "",
+    creator_slug: str = "",
+    workdir: str = "",
+) -> dict[str, Any]:
+    ts = now_iso()
+    with _lock, _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO jobs (id, niche, source_url, video_title, creator_slug, status, step,
+                              progress, auto_upload, options_json, workdir, result_json,
+                              tokens_used, error, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 'queued', 'queued', 0, ?, ?, ?, '[]', 0, '', ?, ?)
+            """,
+            (
+                job_id,
+                niche,
+                source_url,
+                video_title,
+                creator_slug,
+                1 if auto_upload else 0,
+                json.dumps(options or {}),
+                workdir,
+                ts,
+                ts,
+            ),
+        )
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return _row_to_job(row)
+
+
+def get_job(job_id: str) -> dict[str, Any] | None:
+    with _lock, _connect() as conn:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return _row_to_job(row) if row else None
+
+
+def list_jobs(limit: int = 50) -> list[dict[str, Any]]:
+    with _lock, _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [_row_to_job(r) for r in rows]
+
+
+def update_job(job_id: str, **fields: Any) -> dict[str, Any] | None:
+    if not fields:
+        return get_job(job_id)
+    mapped: dict[str, Any] = {}
+    for k, v in fields.items():
+        if k == "auto_upload":
+            mapped[k] = 1 if v else 0
+        elif k == "options":
+            mapped["options_json"] = json.dumps(v)
+        elif k == "clips":
+            mapped["result_json"] = json.dumps(v, ensure_ascii=False)
+        else:
+            mapped[k] = v
+    mapped["updated_at"] = now_iso()
+    cols = ", ".join(f"{k} = ?" for k in mapped)
+    vals = list(mapped.values()) + [job_id]
+    with _lock, _connect() as conn:
+        conn.execute(f"UPDATE jobs SET {cols} WHERE id = ?", vals)
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return _row_to_job(row) if row else None
+
+
+def delete_job(job_id: str) -> bool:
+    with _lock, _connect() as conn:
+        cur = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        return cur.rowcount > 0
+
+
+def reset_stale_running_jobs() -> int:
+    with _lock, _connect() as conn:
+        cur = conn.execute(
+            """
+            UPDATE jobs
+            SET status = 'failed', step = 'interrupted',
+                error = 'Server di-restart saat job berjalan.',
+                updated_at = ?
+            WHERE status IN ('running', 'uploading')
+            """,
+            (now_iso(),),
+        )
+        return cur.rowcount
+
+
+def pop_next_queued_job() -> dict[str, Any] | None:
+    with _lock, _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1"
+        ).fetchone()
+        return _row_to_job(row) if row else None
+
+
+def append_log(job_id: str, message: str, level: str = "info") -> dict[str, Any]:
+    ts = now_iso()
+    with _lock, _connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO job_logs (job_id, ts, level, message) VALUES (?, ?, ?, ?)",
+            (job_id, ts, level, message),
+        )
+        return {"id": cur.lastrowid, "job_id": job_id, "ts": ts, "level": level, "message": message}
+
+
+def get_logs(job_id: str, after_id: int = 0, limit: int = 500) -> list[dict[str, Any]]:
+    with _lock, _connect() as conn:
+        rows = conn.execute(
+            "SELECT id, job_id, ts, level, message FROM job_logs WHERE job_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
+            (job_id, after_id, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def list_schedules() -> list[dict[str, Any]]:
+    with _lock, _connect() as conn:
+        rows = conn.execute("SELECT * FROM schedules ORDER BY id ASC").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["enabled"] = bool(d["enabled"])
+            d["auto_upload"] = bool(d["auto_upload"])
+            out.append(d)
+        return out
+
+
+def update_schedule(
+    niche: str,
+    enabled: bool,
+    days: str,
+    hour: int,
+    minute: int,
+    auto_upload: bool,
+    max_clips: int,
+) -> dict[str, Any] | None:
+    with _lock, _connect() as conn:
+        conn.execute(
+            """
+            UPDATE schedules
+            SET enabled = ?, days = ?, hour = ?, minute = ?, auto_upload = ?, max_clips = ?
+            WHERE niche = ?
+            """,
+            (1 if enabled else 0, days.strip().lower(), int(hour), int(minute), 1 if auto_upload else 0, int(max_clips), niche),
+        )
+        row = conn.execute("SELECT * FROM schedules WHERE niche = ?", (niche,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["enabled"] = bool(d["enabled"])
+        d["auto_upload"] = bool(d["auto_upload"])
+        return d
+
+
+def touch_schedule_run(niche: str) -> None:
+    with _lock, _connect() as conn:
+        conn.execute("UPDATE schedules SET last_run_at = ? WHERE niche = ?", (now_iso(), niche))
+
+
+def is_video_processed(video_id: str) -> bool:
+    if not video_id:
+        return False
+    with _lock, _connect() as conn:
+        row = conn.execute("SELECT 1 FROM processed_videos WHERE video_id = ?", (video_id,)).fetchone()
+        return bool(row)
+
+
+def mark_video_processed(video_id: str, niche: str, url: str, title: str = "") -> None:
+    if not video_id:
+        return
+    with _lock, _connect() as conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO processed_videos (video_id, niche, url, title, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (video_id, niche, url, title, now_iso()),
+        )
+
+
+def _row_to_content(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    for src, dst, default in (
+        ("hashtags_json", "hashtags", []),
+        ("platforms_json", "platforms", ["youtube", "facebook"]),
+        ("publish_results_json", "publish_results", {}),
+        ("clip_json", "clip", {}),
+    ):
+        raw = d.pop(src, None)
+        try:
+            d[dst] = json.loads(raw) if raw else default
+        except json.JSONDecodeError:
+            d[dst] = default
+    return d
+
+
+def upsert_content_from_clip(job: dict[str, Any], clip: dict[str, Any]) -> dict[str, Any]:
+    job_id = str(job["id"])
+    clip_id = str(clip.get("id") or "clip01")
+    niche = str(job["niche"])
+    workdir = str(job.get("workdir") or "")
+    ts = now_iso()
+    hashtags = list(clip.get("hashtags") or [])
+    clip_fields = (
+        str(clip.get("title_hook") or clip.get("headline") or clip_id).strip(),
+        str(clip.get("headline") or "").strip(),
+        str(clip.get("caption") or "").strip(),
+        json.dumps(hashtags, ensure_ascii=False),
+        str(clip.get("file") or f"{clip_id}.mp4"),
+        str(clip.get("thumb") or ""),
+        float(clip.get("duration") or 0),
+        str(clip.get("layout") or ("face" if niche == "podcast" else "split")),
+        workdir,
+        str(clip.get("source_url") or job.get("source_url") or ""),
+        str(clip.get("creator_slug") or job.get("creator_slug") or ""),
+        str(clip.get("creator_name") or ""),
+        json.dumps(clip, ensure_ascii=False),
+        ts,
+    )
+    with _lock, _connect() as conn:
+        existing = conn.execute(
+            "SELECT * FROM contents WHERE job_id = ? AND clip_id = ?",
+            (job_id, clip_id),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                """
+                UPDATE contents
+                SET title_hook = ?, headline = ?, caption = ?, hashtags_json = ?,
+                    file = ?, thumb = ?, duration = ?, layout = ?, workdir = ?,
+                    source_url = ?, creator_slug = ?, creator_name = ?,
+                    clip_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (*clip_fields, existing["id"]),
+            )
+            row = conn.execute("SELECT * FROM contents WHERE id = ?", (existing["id"],)).fetchone()
+            return _row_to_content(row)
+        cid = uuid.uuid4().hex[:10]
+        conn.execute(
+            """
+            INSERT INTO contents (
+                id, job_id, clip_id, niche, status,
+                title_hook, headline, caption, hashtags_json,
+                file, thumb, duration, layout, workdir,
+                source_url, creator_slug, creator_name,
+                platforms_json, scheduled_at, published_at, publish_results_json,
+                clip_json, error, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, 'saved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '["youtube","facebook"]', '', '', '{}', ?, '', ?, ?)
+            """,
+            (cid, job_id, clip_id, niche, *clip_fields[:-1], ts, ts),
+        )
+        row = conn.execute("SELECT * FROM contents WHERE id = ?", (cid,)).fetchone()
+        return _row_to_content(row)
+
+
+def sync_content_from_clip(job_id: str, clip: dict[str, Any]) -> dict[str, Any] | None:
+    clip_id = str(clip.get("id") or "")
+    if not clip_id:
+        return None
+    with _lock, _connect() as conn:
+        existing = conn.execute(
+            "SELECT id FROM contents WHERE job_id = ? AND clip_id = ?",
+            (job_id, clip_id),
+        ).fetchone()
+        if not existing:
+            return None
+        ts = now_iso()
+        hashtags = list(clip.get("hashtags") or [])
+        conn.execute(
+            """
+            UPDATE contents
+            SET title_hook = ?, headline = ?, caption = ?, hashtags_json = ?,
+                file = ?, thumb = ?, duration = ?, layout = ?,
+                clip_json = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                str(clip.get("title_hook") or clip.get("headline") or clip_id).strip(),
+                str(clip.get("headline") or "").strip(),
+                str(clip.get("caption") or "").strip(),
+                json.dumps(hashtags, ensure_ascii=False),
+                str(clip.get("file") or f"{clip_id}.mp4"),
+                str(clip.get("thumb") or ""),
+                float(clip.get("duration") or 0),
+                str(clip.get("layout") or "face"),
+                json.dumps(clip, ensure_ascii=False),
+                ts,
+                existing["id"],
+            ),
+        )
+        row = conn.execute("SELECT * FROM contents WHERE id = ?", (existing["id"],)).fetchone()
+        return _row_to_content(row)
+
+
+def get_content(content_id: str) -> dict[str, Any] | None:
+    with _lock, _connect() as conn:
+        row = conn.execute("SELECT * FROM contents WHERE id = ?", (content_id,)).fetchone()
+        return _row_to_content(row) if row else None
+
+
+def list_contents(status: str = "", niche: str = "", limit: int = 200) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    if niche:
+        clauses.append("niche = ?")
+        params.append(niche)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    order = "scheduled_at ASC, updated_at DESC" if status == "scheduled" else "updated_at DESC"
+    params.append(limit)
+    with _lock, _connect() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM contents {where} ORDER BY {order} LIMIT ?",
+            params,
+        ).fetchall()
+        return [_row_to_content(r) for r in rows]
+
+
+def update_content(content_id: str, **fields: Any) -> dict[str, Any] | None:
+    if not fields:
+        return get_content(content_id)
+    mapped: dict[str, Any] = {}
+    for k, v in fields.items():
+        if k == "hashtags":
+            mapped["hashtags_json"] = json.dumps(v, ensure_ascii=False)
+        elif k == "platforms":
+            mapped["platforms_json"] = json.dumps(v, ensure_ascii=False)
+        elif k == "publish_results":
+            mapped["publish_results_json"] = json.dumps(v, ensure_ascii=False)
+        elif k == "clip":
+            mapped["clip_json"] = json.dumps(v, ensure_ascii=False)
+        else:
+            mapped[k] = v
+    mapped["updated_at"] = now_iso()
+    cols = ", ".join(f"{k} = ?" for k in mapped)
+    vals = list(mapped.values()) + [content_id]
+    with _lock, _connect() as conn:
+        conn.execute(f"UPDATE contents SET {cols} WHERE id = ?", vals)
+        row = conn.execute("SELECT * FROM contents WHERE id = ?", (content_id,)).fetchone()
+        return _row_to_content(row) if row else None
+
+
+def delete_content(content_id: str) -> bool:
+    with _lock, _connect() as conn:
+        cur = conn.execute("DELETE FROM contents WHERE id = ?", (content_id,))
+        return cur.rowcount > 0
+
+
+def reset_stale_publishing_contents() -> int:
+    with _lock, _connect() as conn:
+        cur = conn.execute(
+            """
+            UPDATE contents
+            SET status = 'failed',
+                error = 'Server di-restart saat proses publish berjalan.',
+                updated_at = ?
+            WHERE status = 'publishing'
+            """,
+            (now_iso(),),
+        )
+        return cur.rowcount
+
+
+def upsert_tiktok_account(niche: str, data: dict[str, Any]) -> dict[str, Any]:
+    ts = now_iso()
+    with _lock, _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO tiktok_accounts (
+                niche, open_id, union_id, display_name, username, avatar_url,
+                scope, access_token, refresh_token, expires_at, refresh_expires_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(niche) DO UPDATE SET
+                open_id = excluded.open_id,
+                union_id = excluded.union_id,
+                display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE tiktok_accounts.display_name END,
+                username = CASE WHEN excluded.username != '' THEN excluded.username ELSE tiktok_accounts.username END,
+                avatar_url = CASE WHEN excluded.avatar_url != '' THEN excluded.avatar_url ELSE tiktok_accounts.avatar_url END,
+                scope = excluded.scope,
+                access_token = excluded.access_token,
+                refresh_token = CASE WHEN excluded.refresh_token != '' THEN excluded.refresh_token ELSE tiktok_accounts.refresh_token END,
+                expires_at = excluded.expires_at,
+                refresh_expires_at = excluded.refresh_expires_at,
+                updated_at = excluded.updated_at
+            """,
+            (
+                niche,
+                str(data.get("open_id") or ""),
+                str(data.get("union_id") or ""),
+                str(data.get("display_name") or ""),
+                str(data.get("username") or ""),
+                str(data.get("avatar_url") or ""),
+                str(data.get("scope") or ""),
+                str(data.get("access_token") or ""),
+                str(data.get("refresh_token") or ""),
+                int(data.get("expires_at") or 0),
+                int(data.get("refresh_expires_at") or 0),
+                ts,
+            ),
+        )
+        row = conn.execute("SELECT * FROM tiktok_accounts WHERE niche = ?", (niche,)).fetchone()
+        return dict(row)
+
+
+def get_tiktok_account(niche: str) -> dict[str, Any] | None:
+    with _lock, _connect() as conn:
+        row = conn.execute("SELECT * FROM tiktok_accounts WHERE niche = ?", (niche,)).fetchone()
+        return dict(row) if row else None
+
+
+def list_tiktok_accounts() -> list[dict[str, Any]]:
+    with _lock, _connect() as conn:
+        rows = conn.execute("SELECT * FROM tiktok_accounts ORDER BY niche ASC").fetchall()
+        return [dict(r) for r in rows]
+
+
+def delete_tiktok_account(niche: str) -> bool:
+    with _lock, _connect() as conn:
+        cur = conn.execute("DELETE FROM tiktok_accounts WHERE niche = ?", (niche,))
+        return cur.rowcount > 0

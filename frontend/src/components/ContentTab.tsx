@@ -1,0 +1,973 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  CalendarClock,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  Send,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  XCircle,
+} from "lucide-react";
+import { api } from "../api";
+import type { ClipMeta, ContentItem, ContentStatus, JobLog, PlatformTarget, RenderOpts } from "../types";
+import { TikTokPublishModal } from "./TikTokPublishModal";
+
+const DEFAULT_RENDER_OPTS: RenderOpts = {
+  jump_cut: true,
+  punch_zoom: true,
+  audio_polish: true,
+  progress_bar: true,
+};
+
+const QUICK_IMPROVE_CHIPS = [
+  "Headline lebih hook & anti-spoiler",
+  "Caption lebih debat & pemicu komentar",
+  "Tambah cold open 2 detik di awal",
+  "Cari momen lain yang lebih kuat",
+];
+
+const STATUS_STYLE: Record<ContentStatus, string> = {
+  saved: "bg-slate-500/20 text-slate-200 border-slate-400/30",
+  scheduled: "bg-sky-500/20 text-sky-300 border-sky-400/40",
+  publishing: "bg-indigo-500/20 text-indigo-300 border-indigo-400/40",
+  published: "bg-emerald-500/20 text-emerald-300 border-emerald-400/40",
+  failed: "bg-red-500/20 text-red-300 border-red-400/40",
+};
+
+function defaultScheduleInput(existingIso?: string): string {
+  if (existingIso) {
+    // Expect "YYYY-MM-DDTHH:MM:SS+07:00"
+    const m = existingIso.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
+    if (m) return `${m[1]}T${m[2]}`;
+  }
+  const d = new Date(Date.now() + 2 * 3600 * 1000);
+  const wibMs = d.getTime() + 7 * 3600 * 1000;
+  const wib = new Date(wibMs);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${wib.getUTCFullYear()}-${pad(wib.getUTCMonth() + 1)}-${pad(wib.getUTCDate())}T${pad(wib.getUTCHours())}:00`;
+}
+
+function formatWibShort(iso: string): string {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!m) return iso;
+  return `${m[3]}/${m[2]} ${m[4]}:${m[5]} WIB`;
+}
+
+function buildCopyText(
+  caption: string,
+  hashtagsText: string,
+  creditLine: string,
+  platformTag: string
+): string {
+  const body = (caption || "").trim();
+  const hasSc = body.toLowerCase().includes("sc:");
+  const drop = new Set(["#fyp", "#shorts", "#reels", "#foryou", "#viral"]);
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of (hashtagsText || "").split(/\s+/)) {
+    let t = raw.trim();
+    if (!t) continue;
+    if (!t.startsWith("#")) t = `#${t}`;
+    const low = t.toLowerCase();
+    if (drop.has(low) || seen.has(low)) continue;
+    seen.add(low);
+    tags.push(t);
+  }
+  if (platformTag && !seen.has(platformTag.toLowerCase())) {
+    tags.push(platformTag);
+  }
+  return [body, !hasSc && creditLine ? creditLine : "", tags.join(" ")].filter(Boolean).join("\n\n");
+}
+
+interface Props {
+  contents: ContentItem[];
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
+  onRefresh: () => void;
+  onGoSchedule: () => void;
+}
+
+export function ContentTab({ contents, selectedId, onSelect, onRefresh, onGoSchedule }: Props) {
+  const [nicheFilter, setNicheFilter] = useState<"all" | "podcast" | "gaming">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | ContentStatus>("all");
+  const [search, setSearch] = useState("");
+  const [detail, setDetail] = useState<ContentItem | null>(null);
+  const [logs, setLogs] = useState<JobLog[]>([]);
+
+  const [titleHook, setTitleHook] = useState("");
+  const [caption, setCaption] = useState("");
+  const [hashtagsText, setHashtagsText] = useState("");
+  const [platforms, setPlatforms] = useState<PlatformTarget[]>(["youtube", "facebook"]);
+  const [ttModalOpen, setTtModalOpen] = useState(false);
+  const [scheduleInput, setScheduleInput] = useState(defaultScheduleInput());
+  const [clipDraft, setClipDraft] = useState<ClipMeta | null>(null);
+  const [improvePrompt, setImprovePrompt] = useState("");
+
+  const [busyMsg, setBusyMsg] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [copied, setCopied] = useState<"" | "tiktok" | "instagram">("");
+  const logEndRef = useRef<HTMLDivElement | null>(null);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return contents.filter((c) => {
+      if (nicheFilter !== "all" && c.niche !== nicheFilter) return false;
+      if (statusFilter !== "all" && c.status !== statusFilter) return false;
+      if (q) {
+        const hay = `${c.title_hook} ${c.headline} ${c.caption} ${c.creator_name} ${c.clip_id}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [contents, nicheFilter, statusFilter, search]);
+
+  useEffect(() => {
+    if (!selectedId && filtered.length > 0) {
+      onSelect(filtered[0].id);
+    }
+  }, [selectedId, filtered, onSelect]);
+
+  useEffect(() => {
+    if (!selectedId) {
+      setDetail(null);
+      setLogs([]);
+      return;
+    }
+    let active = true;
+    api
+      .getContent(selectedId)
+      .then((item) => {
+        if (!active) return;
+        setDetail(item);
+        setLogs(item.logs || []);
+        setTitleHook(item.title_hook || "");
+        setCaption(item.caption || "");
+        setHashtagsText((item.hashtags || []).join(" "));
+        setPlatforms(item.platforms?.length ? item.platforms : ["youtube", "facebook"]);
+        setScheduleInput(defaultScheduleInput(item.scheduled_at));
+        setClipDraft(item.clip || null);
+      })
+      .catch(() => {
+        if (active) setDetail(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedId]);
+
+  // Keep status/rev fresh when parent polls or background task finishes
+  useEffect(() => {
+    if (!selectedId) return;
+    const match = contents.find((c) => c.id === selectedId);
+    if (!match) return;
+    setDetail((prev) => {
+      if (!prev) return match;
+      const revChanged = (match.clip?.rev || 1) !== (prev.clip?.rev || 1);
+      if (revChanged) {
+        setTitleHook(match.title_hook || "");
+        setCaption(match.caption || "");
+        setHashtagsText((match.hashtags || []).join(" "));
+        setClipDraft(match.clip || null);
+      }
+      return { ...prev, ...match, logs: prev.logs };
+    });
+  }, [contents, selectedId]);
+
+  // Stream live SSE logs from parent job
+  useEffect(() => {
+    if (!detail?.job_id) return;
+    let active = true;
+    const es = new EventSource(`/api/jobs/${detail.job_id}/events`);
+    es.addEventListener("status", (ev) => {
+      const updatedJob = JSON.parse((ev as MessageEvent).data) as { status?: string };
+      if (!active) return;
+      setDetail((prev) => (prev ? { ...prev, job_status: updatedJob.status } : prev));
+      if (updatedJob.status === "review" || updatedJob.status === "done") {
+        api.getContent(detail.id).then((fresh) => {
+          if (!active) return;
+          setDetail(fresh);
+          setTitleHook(fresh.title_hook || "");
+          setCaption(fresh.caption || "");
+          setHashtagsText((fresh.hashtags || []).join(" "));
+          setClipDraft(fresh.clip || null);
+          onRefresh();
+        }).catch(() => {});
+      }
+    });
+    es.addEventListener("log", (ev) => {
+      const entry = JSON.parse((ev as MessageEvent).data) as JobLog;
+      if (!active) return;
+      setLogs((prev) => (prev.some((l) => l.id === entry.id) ? prev : [...prev, entry]));
+    });
+    return () => {
+      active = false;
+      es.close();
+    };
+  }, [detail?.job_id, detail?.id]);
+
+  useEffect(() => {
+    logEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [logs.length]);
+
+  function togglePlatform(p: PlatformTarget) {
+    setPlatforms((prev) => {
+      if (prev.includes(p)) {
+        return prev.length > 1 ? prev.filter((x) => x !== p) : prev;
+      }
+      return [...prev, p];
+    });
+  }
+
+  function updateClipDraft<K extends keyof ClipMeta>(key: K, val: ClipMeta[K]) {
+    setClipDraft((prev) => (prev ? { ...prev, [key]: val } : prev));
+  }
+
+  function updateRenderOpt(key: keyof RenderOpts, val: boolean) {
+    setClipDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            render_opts: { ...DEFAULT_RENDER_OPTS, ...(prev.render_opts || {}), [key]: val },
+          }
+        : prev
+    );
+  }
+
+  async function handleSaveMeta() {
+    if (!detail) return;
+    setSaving(true);
+    setBusyMsg("");
+    try {
+      const updated = await api.updateContent(detail.id, {
+        title_hook: titleHook,
+        caption,
+        hashtags: hashtagsText.split(/\s+/).filter(Boolean),
+        headline: clipDraft?.headline ?? detail.headline,
+        platforms,
+      });
+      setDetail((prev) => ({ ...(prev || updated), ...updated }));
+      setBusyMsg("Metadata tersimpan & disinkronkan ke meta.json.");
+      onRefresh();
+    } catch (err) {
+      setBusyMsg(err instanceof Error ? err.message : "Gagal menyimpan metadata");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handlePublishNow() {
+    if (!detail) return;
+    setBusyMsg("");
+    try {
+      await api.publishContentNow(detail.id, platforms);
+      setDetail((prev) => (prev ? { ...prev, status: "publishing", platforms } : prev));
+      setBusyMsg(`Publish sekarang dimulai ke ${platforms.map((p) => p.toUpperCase()).join(" & ")}...`);
+      onRefresh();
+    } catch (err) {
+      setBusyMsg(err instanceof Error ? err.message : "Gagal publish");
+    }
+  }
+
+  async function handleSchedule() {
+    if (!detail) return;
+    setBusyMsg("");
+    try {
+      const updated = await api.scheduleContent(detail.id, scheduleInput, platforms);
+      setDetail((prev) => ({ ...(prev || updated), ...updated }));
+      setBusyMsg(`Terjadwal pada ${formatWibShort(updated.scheduled_at)}.`);
+      onRefresh();
+    } catch (err) {
+      setBusyMsg(err instanceof Error ? err.message : "Gagal menjadwalkan content");
+    }
+  }
+
+  async function handleUnschedule() {
+    if (!detail) return;
+    setBusyMsg("");
+    try {
+      const updated = await api.unscheduleContent(detail.id);
+      setDetail((prev) => ({ ...(prev || updated), ...updated }));
+      setBusyMsg("Jadwal dibatalkan, status kembali ke Saved.");
+      onRefresh();
+    } catch (err) {
+      setBusyMsg(err instanceof Error ? err.message : "Gagal membatalkan jadwal");
+    }
+  }
+
+  async function handleImprove() {
+    if (!detail || !improvePrompt.trim()) return;
+    setBusyMsg("");
+    try {
+      await api.improveContent(detail.id, improvePrompt.trim());
+      setBusyMsg(`AI sedang merevisi ${detail.clip_id}... pantau di Log.`);
+      setImprovePrompt("");
+      setDetail((prev) => (prev ? { ...prev, job_status: "running" } : prev));
+    } catch (err) {
+      setBusyMsg(err instanceof Error ? err.message : "Gagal memulai AI improve");
+    }
+  }
+
+  async function handleRerender() {
+    if (!detail || !clipDraft) return;
+    setBusyMsg("");
+    try {
+      await api.rerenderContent(detail.id, {
+        ...clipDraft,
+        title_hook: titleHook,
+        caption,
+        hashtags: hashtagsText.split(/\s+/).filter(Boolean),
+      });
+      setBusyMsg(`Re-render ${detail.clip_id} dimulai... pantau di Log.`);
+      setDetail((prev) => (prev ? { ...prev, job_status: "running" } : prev));
+    } catch (err) {
+      setBusyMsg(err instanceof Error ? err.message : "Gagal memulai re-render");
+    }
+  }
+
+  async function handleDelete() {
+    if (!detail) return;
+    try {
+      await api.deleteContent(detail.id);
+      setDetail(null);
+      onSelect(null);
+      onRefresh();
+    } catch (err) {
+      setBusyMsg(err instanceof Error ? err.message : "Gagal menghapus content");
+    }
+  }
+
+  async function handleCopyCaption(target: "tiktok" | "instagram") {
+    const credit =
+      detail?.platform_credits?.[target] || detail?.platform_credits?.youtube || "";
+    const tag = target === "tiktok" ? "#fyp" : "#reels";
+    const txt = buildCopyText(caption, hashtagsText, credit, tag);
+    await navigator.clipboard.writeText(txt);
+    setCopied(target);
+    setTimeout(() => setCopied(""), 1800);
+  }
+
+  const ver = detail?.clip?.rev || 1;
+  const isJobBusy = detail?.job_status === "running" || detail?.job_status === "uploading";
+  const isPublishing = detail?.status === "publishing";
+  const ro: RenderOpts = { ...DEFAULT_RENDER_OPTS, ...(clipDraft?.render_opts || {}) };
+
+  return (
+    <div className="space-y-5">
+      {/* Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#182235] p-3.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B]" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari judul, kreator, caption..."
+              className="w-56 rounded-xl border border-white/15 bg-[#121926] py-1.5 pr-3 pl-8 text-xs text-[#F8FAFC] placeholder-[#64748B]"
+            />
+          </div>
+
+          <select
+            value={nicheFilter}
+            onChange={(e) => setNicheFilter(e.target.value as "all" | "podcast" | "gaming")}
+            className="rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC]"
+          >
+            <option value="all">Semua Niche</option>
+            <option value="podcast">Podcast</option>
+            <option value="gaming">Gaming</option>
+          </select>
+
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as "all" | ContentStatus)}
+            className="rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC]"
+          >
+            <option value="all">Semua Status</option>
+            <option value="saved">Saved</option>
+            <option value="scheduled">Scheduled</option>
+            <option value="publishing">Publishing</option>
+            <option value="published">Published</option>
+            <option value="failed">Failed</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onGoSchedule}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/35 bg-sky-500/10 px-3 py-1.5 text-xs font-bold text-sky-300 hover:bg-sky-500/20"
+          >
+            <CalendarClock className="h-3.5 w-3.5" /> Lihat Schedule
+          </button>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-semibold text-[#CBD5E1] hover:border-white/30"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Refresh
+          </button>
+        </div>
+      </div>
+
+      {/* Main 2-column Workspace */}
+      <div className="grid gap-6 lg:grid-cols-12">
+        {/* Left List */}
+        <div className="space-y-2.5 lg:col-span-4">
+          {filtered.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-white/15 bg-[#182235]/50 p-6 text-center text-sm text-[#94A3B8]">
+              Belum ada content tersimpan. Simpan klip dari tab <strong>Jobs</strong>.
+            </div>
+          ) : (
+            filtered.map((item) => {
+              const active = item.id === selectedId;
+              const iv = item.clip?.rev || 1;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelect(item.id)}
+                  className={`flex w-full gap-3 rounded-2xl border p-3 text-left transition ${
+                    active ? "border-[#08E8F8] bg-[#182235]" : "border-white/10 bg-[#182235]/60 hover:border-white/25"
+                  }`}
+                >
+                  {item.thumb ? (
+                    <img
+                      src={`/api/contents/${item.id}/files/${item.thumb}?v=${iv}`}
+                      alt={item.title_hook}
+                      className="h-20 w-12 shrink-0 rounded-lg border border-white/10 bg-black object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-20 w-12 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#121926] text-[10px] font-bold text-[#64748B]">
+                      9:16
+                    </div>
+                  )}
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${STATUS_STYLE[item.status]}`}
+                      >
+                        {item.status}
+                      </span>
+                      <span
+                        className="text-[10px] font-extrabold uppercase"
+                        style={{ color: item.niche === "podcast" ? "#FFA940" : "#3EEFFF" }}
+                      >
+                        {item.niche}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 line-clamp-2 text-xs font-bold text-[#F8FAFC]">
+                      {item.title_hook || item.headline || item.clip_id}
+                    </p>
+                    <p className="mt-1 text-[11px] text-[#94A3B8]">
+                      {item.duration}s {iv > 1 ? `· v${iv}` : ""}
+                      {item.status === "scheduled" && item.scheduled_at
+                        ? ` · ${formatWibShort(item.scheduled_at)}`
+                        : ""}
+                    </p>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        {/* Right Detail Workspace */}
+        <div className="space-y-5 lg:col-span-8">
+          {!detail ? (
+            <div className="rounded-3xl border border-dashed border-white/15 bg-[#182235]/40 p-10 text-center text-sm text-[#94A3B8]">
+              Pilih salah satu content untuk preview, publish, jadwalkan, atau improve video.
+            </div>
+          ) : (
+            <>
+              {busyMsg && (
+                <div className="rounded-xl border border-[#08E8F8]/35 bg-[#08E8F8]/10 px-4 py-2.5 text-xs text-[#3EEFFF]">
+                  {busyMsg}
+                </div>
+              )}
+
+              {detail.error && (
+                <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-200">
+                  {detail.error}
+                </div>
+              )}
+
+              {/* Preview + Publish / Schedule Card */}
+              <div className="grid gap-5 rounded-3xl border border-white/10 bg-[#182235] p-5 md:grid-cols-12">
+                <div className="md:col-span-4">
+                  <video
+                    key={`${detail.id}-${ver}`}
+                    controls
+                    preload="metadata"
+                    poster={detail.thumb ? `/api/contents/${detail.id}/files/${detail.thumb}?v=${ver}` : undefined}
+                    src={`/api/contents/${detail.id}/files/${detail.file}?v=${ver}`}
+                    className="aspect-[9/16] w-full rounded-2xl border border-white/10 bg-black object-cover"
+                  />
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#94A3B8]">
+                      {detail.clip_id} &middot; {detail.duration}s {ver > 1 ? `· v${ver}` : ""}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <a
+                        href={`/api/contents/${detail.id}/files/${detail.file}?v=${ver}`}
+                        download={detail.file}
+                        className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#121926] px-2.5 py-1 text-xs font-semibold text-[#CBD5E1] hover:border-white/30"
+                      >
+                        <Download className="h-3.5 w-3.5" /> MP4
+                      </a>
+                      <button
+                        type="button"
+                        onClick={handleDelete}
+                        disabled={isPublishing}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-xs font-semibold text-red-200 hover:bg-red-500/20 disabled:opacity-50"
+                        title="Hapus dari Content"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-4 md:col-span-8">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span
+                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase ${STATUS_STYLE[detail.status]}`}
+                      >
+                        {detail.status}
+                      </span>
+                      {detail.creator_name && (
+                        <span className="ml-2 text-xs text-[#94A3B8]">Sc: {detail.creator_name}</span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyCaption("tiktok")}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC] hover:border-[#08E8F8]"
+                      >
+                        {copied === "tiktok" ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copied === "tiktok" ? "Tersalin" : "Copy TikTok"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyCaption("instagram")}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC] hover:border-pink-400"
+                      >
+                        {copied === "instagram" ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copied === "instagram" ? "Tersalin" : "Copy IG"}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Publish & Schedule Box */}
+                  <div className="space-y-3 rounded-2xl border border-[#08E8F8]/30 bg-[#121926] p-4">
+                    <p className="text-xs font-bold tracking-wider text-[#3EEFFF] uppercase">
+                      Publish &amp; Jadwal Tayang
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-[#CBD5E1]">
+                      <label className="flex cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={platforms.includes("youtube")}
+                          onChange={() => togglePlatform("youtube")}
+                          className="h-4 w-4 accent-[#FF8A00]"
+                        />
+                        YouTube Shorts
+                      </label>
+                      <label className="flex cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={platforms.includes("facebook")}
+                          onChange={() => togglePlatform("facebook")}
+                          className="h-4 w-4 accent-[#08E8F8]"
+                        />
+                        Facebook Reels
+                      </label>
+                      <label className="flex cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={platforms.includes("instagram")}
+                          onChange={() => togglePlatform("instagram")}
+                          className="h-4 w-4 accent-pink-500"
+                        />
+                        Instagram Reels
+                      </label>
+                      <label className="flex cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={platforms.includes("tiktok")}
+                          onChange={() => togglePlatform("tiktok")}
+                          className="h-4 w-4 accent-white"
+                        />
+                        TikTok
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-end gap-2.5">
+                      <div className="flex-1 min-w-[190px]">
+                        <label className="text-[11px] font-semibold text-[#94A3B8]">
+                          Waktu Jadwal (WIB)
+                        </label>
+                        <input
+                          type="datetime-local"
+                          value={scheduleInput}
+                          onChange={(e) => setScheduleInput(e.target.value)}
+                          className="mt-1 w-full rounded-xl border border-white/15 bg-[#182235] px-3 py-2 text-xs text-[#F8FAFC]"
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleSchedule}
+                        disabled={isPublishing || isJobBusy}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#08E8F8] px-4 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-[#47F0FF] disabled:opacity-50"
+                      >
+                        <CalendarClock className="h-3.5 w-3.5" />
+                        {detail.status === "scheduled" ? "Update Jadwal" : "Schedule"}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handlePublishNow}
+                        disabled={isPublishing || isJobBusy}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF8A00] px-4 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-[#FFA033] disabled:opacity-50"
+                      >
+                        {isPublishing ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Send className="h-3.5 w-3.5" />
+                        )}
+                        Publish Now
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setTtModalOpen(true)}
+                        disabled={isJobBusy}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-slate-200 disabled:opacity-50"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        Publish TikTok (Direct Post)
+                      </button>
+
+                      {detail.status === "scheduled" && (
+                        <button
+                          type="button"
+                          onClick={handleUnschedule}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#182235] px-3 py-2 text-xs font-semibold text-[#CBD5E1] hover:border-amber-400/50"
+                        >
+                          <XCircle className="h-3.5 w-3.5" /> Batalkan Jadwal
+                        </button>
+                      )}
+                    </div>
+
+                    {Object.keys(detail.publish_results || {}).length > 0 && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {Object.entries(detail.publish_results).map(([plat, r]) => (
+                          <span
+                            key={plat}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold ${
+                              r.ok
+                                ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-300"
+                                : "border-red-400/40 bg-red-500/15 text-red-300"
+                            }`}
+                          >
+                            {plat.toUpperCase()}: {r.ok ? "Terkirim" : "Gagal"}
+                            {r.ok && r.url && (
+                              <a
+                                href={r.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center underline"
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* AI Improve Box */}
+                  <div className="rounded-2xl border border-[#FF8A00]/30 bg-[#121926]/80 p-3.5">
+                    <p className="flex items-center gap-1.5 text-xs font-bold text-[#FFB347]">
+                      <Sparkles className="h-3.5 w-3.5" /> Improve / Ubah Video dengan AI
+                    </p>
+                    <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                      <input
+                        value={improvePrompt}
+                        onChange={(e) => setImprovePrompt(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleImprove();
+                          }
+                        }}
+                        placeholder="Mis. buat headline lebih bikin penasaran, tambah cold open 2s..."
+                        disabled={isJobBusy || isPublishing}
+                        className="flex-1 rounded-xl border border-white/15 bg-[#182235] px-3 py-2 text-xs text-[#F8FAFC] placeholder-[#64748B] disabled:opacity-50"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleImprove}
+                        disabled={isJobBusy || isPublishing || !improvePrompt.trim()}
+                        className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#FF8A00] px-4 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-[#FFA033] disabled:opacity-50"
+                      >
+                        {isJobBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                        Improve AI
+                      </button>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {QUICK_IMPROVE_CHIPS.map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          disabled={isJobBusy || isPublishing}
+                          onClick={() => setImprovePrompt(chip)}
+                          className="rounded-full border border-white/10 bg-[#182235] px-2.5 py-1 text-[11px] font-semibold text-[#CBD5E1] hover:border-[#FF8A00]/60 hover:text-[#FFB347] disabled:opacity-50"
+                        >
+                          {chip}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Metadata Edit Form */}
+              <div className="space-y-3 rounded-3xl border border-white/10 bg-[#182235] p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-[#F8FAFC]">Edit Metadata</h3>
+                  <button
+                    type="button"
+                    onClick={handleSaveMeta}
+                    disabled={saving}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#08E8F8] px-4 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-[#47F0FF] disabled:opacity-60"
+                  >
+                    {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                    Simpan Perubahan
+                  </button>
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#94A3B8]">Title Hook (YT Shorts)</label>
+                  <input
+                    value={titleHook}
+                    onChange={(e) => setTitleHook(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-white/15 bg-[#121926] px-3.5 py-2 text-sm text-[#F8FAFC]"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#94A3B8]">Caption (TikTok / IG / FB)</label>
+                  <textarea
+                    rows={3}
+                    value={caption}
+                    onChange={(e) => setCaption(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-white/15 bg-[#121926] px-3.5 py-2 text-sm text-[#F8FAFC]"
+                  />
+                  {detail.platform_credits?.youtube && (
+                    <p className="mt-1.5 rounded-lg border border-white/10 bg-[#121926]/80 px-2.5 py-1.5 text-[11px] text-[#94A3B8]">
+                      <span className="font-bold text-[#3EEFFF]">Source otomatis:</span>{" "}
+                      {detail.platform_credits.tiktok || detail.platform_credits.youtube}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-[#94A3B8]">Hashtags (pisah spasi)</label>
+                  <input
+                    value={hashtagsText}
+                    onChange={(e) => setHashtagsText(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-white/15 bg-[#121926] px-3.5 py-2 text-sm text-[#F8FAFC]"
+                  />
+                </div>
+
+                {/* Manual Video Edit & Re-render */}
+                {clipDraft && (
+                  <details className="rounded-2xl border border-white/10 bg-[#121926]/60 p-3.5">
+                    <summary className="flex cursor-pointer items-center gap-2 text-xs font-bold text-[#3EEFFF]">
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                      Edit Video &amp; Re-render Manual
+                    </summary>
+                    <div className="mt-3 space-y-3">
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div className="sm:col-span-2">
+                          <label className="text-[11px] font-semibold text-[#94A3B8]">Headline Banner (2.6s)</label>
+                          <input
+                            value={clipDraft.headline || ""}
+                            onChange={(e) => updateClipDraft("headline", e.target.value)}
+                            className="mt-1 w-full rounded-lg border border-white/15 bg-[#182235] px-3 py-1.5 text-xs text-[#F8FAFC]"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-semibold text-[#94A3B8]">Layout</label>
+                          <select
+                            value={clipDraft.layout || "face"}
+                            onChange={(e) => updateClipDraft("layout", e.target.value)}
+                            className="mt-1 w-full rounded-lg border border-white/15 bg-[#182235] px-2.5 py-1.5 text-xs text-[#F8FAFC]"
+                          >
+                            <option value="face">face</option>
+                            <option value="split">split</option>
+                            <option value="blur">blur</option>
+                            <option value="center">center</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                        <div>
+                          <label className="text-[11px] font-semibold text-[#94A3B8]">Start (s)</label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={clipDraft.start ?? ""}
+                            onChange={(e) =>
+                              updateClipDraft("start", e.target.value === "" ? undefined : Number(e.target.value))
+                            }
+                            className="mt-1 w-full rounded-lg border border-white/15 bg-[#182235] px-2.5 py-1.5 text-xs text-[#F8FAFC]"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-semibold text-[#94A3B8]">End (s)</label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={clipDraft.end ?? ""}
+                            onChange={(e) =>
+                              updateClipDraft("end", e.target.value === "" ? undefined : Number(e.target.value))
+                            }
+                            className="mt-1 w-full rounded-lg border border-white/15 bg-[#182235] px-2.5 py-1.5 text-xs text-[#F8FAFC]"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-semibold text-[#94A3B8]">Cold Open S</label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={clipDraft.hook_start ?? ""}
+                            onChange={(e) =>
+                              updateClipDraft("hook_start", e.target.value === "" ? null : Number(e.target.value))
+                            }
+                            placeholder="opsional"
+                            className="mt-1 w-full rounded-lg border border-white/15 bg-[#182235] px-2.5 py-1.5 text-xs text-[#F8FAFC]"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-semibold text-[#94A3B8]">Cold Open E</label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={clipDraft.hook_end ?? ""}
+                            onChange={(e) =>
+                              updateClipDraft("hook_end", e.target.value === "" ? null : Number(e.target.value))
+                            }
+                            placeholder="opsional"
+                            className="mt-1 w-full rounded-lg border border-white/15 bg-[#182235] px-2.5 py-1.5 text-xs text-[#F8FAFC]"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-4 text-[11px] font-semibold text-[#CBD5E1]">
+                        {(
+                          [
+                            ["jump_cut", "Jump-cut"],
+                            ["punch_zoom", "Punch Zoom"],
+                            ["audio_polish", "Audio Polish"],
+                            ["progress_bar", "Progress Bar"],
+                          ] as [keyof RenderOpts, string][]
+                        ).map(([key, label]) => (
+                          <label key={key} className="flex cursor-pointer items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={ro[key]}
+                              onChange={(e) => updateRenderOpt(key, e.target.checked)}
+                              className="h-3.5 w-3.5 accent-[#08E8F8]"
+                            />
+                            {label}
+                          </label>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isJobBusy || isPublishing}
+                        onClick={handleRerender}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#08E8F8] px-4 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-[#47F0FF] disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" /> Re-render Video
+                      </button>
+                    </div>
+                  </details>
+                )}
+              </div>
+
+              {/* Live Log */}
+              <div className="rounded-3xl border border-white/10 bg-[#0D131E] p-4">
+                <p className="mb-2 text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+                  Log Aktivitas (Job {detail.job_id})
+                </p>
+                <div className="max-h-52 overflow-y-auto rounded-xl bg-[#090D15] p-3 font-mono text-xs leading-relaxed">
+                  {logs.length === 0 ? (
+                    <p className="text-[#64748B]">Belum ada log...</p>
+                  ) : (
+                    logs.slice(-100).map((l) => (
+                      <div
+                        key={l.id}
+                        className={
+                          l.level === "error"
+                            ? "text-red-400"
+                            : l.level === "warn"
+                            ? "text-amber-300"
+                            : "text-slate-300"
+                        }
+                      >
+                        <span className="text-slate-500">[{l.ts.slice(11, 19)}] </span>
+                        {l.message}
+                      </div>
+                    ))
+                  )}
+                  <div ref={logEndRef} />
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {detail && (
+        <TikTokPublishModal
+          open={ttModalOpen}
+          onClose={() => setTtModalOpen(false)}
+          niche={detail.niche}
+          jobId={detail.job_id}
+          clipId={detail.clip_id}
+          contentId={detail.id}
+          videoUrl={`/api/contents/${detail.id}/files/${detail.file}?v=${ver}`}
+          posterUrl={detail.thumb ? `/api/contents/${detail.id}/files/${detail.thumb}?v=${ver}` : undefined}
+          duration={detail.duration}
+          defaultTitle={buildCopyText(
+            caption,
+            hashtagsText,
+            detail.platform_credits?.tiktok || detail.platform_credits?.youtube || "",
+            "#fyp"
+          )}
+          onPublished={(pid, st) => {
+            setBusyMsg(`TikTok Direct Post: ${st} (publish_id=${pid})`);
+            onRefresh();
+          }}
+        />
+      )}
+    </div>
+  );
+}
