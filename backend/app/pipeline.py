@@ -218,6 +218,35 @@ def _download_slices(url: str, workdir: Path, clips: list[dict[str, Any]], log_c
     if not audio_path.exists():
         raise FileNotFoundError(f"Audio sumber tidak ditemukan: {audio_path}")
 
+    ranges: list[tuple[dict[str, Any], int, int]] = []
+    for c in clips:
+        s0 = max(0, int(float(c["start"])) - 3)
+        e0 = int(float(c["end"])) + 3
+        ranges.append((c, s0, e0))
+
+    cached_sliced: list[dict[str, Any]] = []
+    all_raw_cached = True
+    for idx, (c, s0, e0) in enumerate(ranges, 1):
+        cid = str(c.get("id") or f"clip{idx:02d}")
+        raw_path = clips_dir / f"{cid}_raw.mp4"
+        if raw_path.exists() and raw_path.stat().st_size > 0:
+            cached_sliced.append(
+                {
+                    "clip": c,
+                    "id": cid,
+                    "s0": s0,
+                    "rel_start": round(float(c["start"]) - s0, 2),
+                    "rel_end": round(float(c["end"]) - s0, 2),
+                    "raw_path": raw_path,
+                }
+            )
+        else:
+            all_raw_cached = False
+            break
+    if all_raw_cached and cached_sliced:
+        log_cb(f"Reuse {len(clips)} potongan video cache (*_raw.mp4).", "info")
+        return cached_sliced
+
     for fname in os.listdir(clips_dir):
         if fname.endswith("_vid.mp4") or fname.endswith("_vid.mp4.part"):
             try:
@@ -229,11 +258,7 @@ def _download_slices(url: str, workdir: Path, clips: list[dict[str, Any]], log_c
     if settings.cookies_path.exists():
         yt_cmd += ["--cookies", str(settings.cookies_path)]
 
-    ranges: list[tuple[dict[str, Any], int, int]] = []
-    for c in clips:
-        s0 = max(0, int(float(c["start"])) - 3)
-        e0 = int(float(c["end"])) + 3
-        ranges.append((c, s0, e0))
+    for _c, s0, e0 in ranges:
         yt_cmd += ["--download-sections", f"*{s0}-{e0}"]
 
     yt_cmd += [
@@ -427,54 +452,85 @@ def run_job_pipeline(job: dict[str, Any], log_cb: LogFn, progress_cb: ProgressFn
 
     if is_short:
         src_mp4 = workdir / "source" / "source.mp4"
-        dl_cmd = _ytdlp_cmd("-f", "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best", "--merge-output-format", "mp4", "-o", str(src_mp4))
-        if settings.cookies_path.exists():
-            dl_cmd += ["--cookies", str(settings.cookies_path)]
-        dl_cmd.append(url)
-        if _stream_cmd(dl_cmd, log_cb, job_id=job_id) != 0:
-            raise RuntimeError("Gagal mengunduh video pendek.")
-        if _stream_cmd([video_py, str(scripts_dir / "transcribe.py"), str(src_mp4), str(full_json), "small", "id"], log_cb, job_id=job_id) != 0:
+        if src_mp4.exists() and src_mp4.stat().st_size > 0:
+            log_cb("Reuse video pendek cache (source.mp4).", "info")
+        else:
+            dl_cmd = _ytdlp_cmd("-f", "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best", "--merge-output-format", "mp4", "-o", str(src_mp4))
+            if settings.cookies_path.exists():
+                dl_cmd += ["--cookies", str(settings.cookies_path)]
+            dl_cmd.append(url)
+            if _stream_cmd(dl_cmd, log_cb, job_id=job_id) != 0:
+                raise RuntimeError("Gagal mengunduh video pendek.")
+        if full_json.exists() and full_json.stat().st_size > 0:
+            log_cb("Reuse transkrip cache (source.json).", "info")
+        elif _stream_cmd([video_py, str(scripts_dir / "transcribe.py"), str(src_mp4), str(full_json), "small", "id"], log_cb, job_id=job_id) != 0:
             raise RuntimeError("Gagal mentranskrip video pendek.")
         transcript_path = full_json
     else:
-        cand_cmd = [video_py, str(scripts_dir / "find_candidates.py"), "--url", url, "--workdir", str(workdir), "--top", "6"]
-        if settings.cookies_path.exists():
-            cand_cmd += ["--cookies", str(settings.cookies_path)]
-            log_cb("Menggunakan cookies.txt untuk find_candidates.", "info")
-        if _stream_cmd(cand_cmd, log_cb, job_id=job_id) != 0:
-            raise RuntimeError("find_candidates.py gagal.")
-        transcript_path = cand_json if cand_json.exists() else full_json
+        vod_audio = workdir / "source" / "vod_audio.m4a"
+        if cand_json.exists() and cand_json.stat().st_size > 0 and vod_audio.exists():
+            log_cb("Reuse transkrip cache (candidates_transcript.json).", "info")
+            transcript_path = cand_json
+        else:
+            cand_cmd = [video_py, str(scripts_dir / "find_candidates.py"), "--url", url, "--workdir", str(workdir), "--top", "6"]
+            if settings.cookies_path.exists():
+                cand_cmd += ["--cookies", str(settings.cookies_path)]
+                log_cb("Menggunakan cookies.txt untuk find_candidates.", "info")
+            if _stream_cmd(cand_cmd, log_cb, job_id=job_id) != 0:
+                raise RuntimeError("find_candidates.py gagal.")
+            transcript_path = cand_json if cand_json.exists() else full_json
 
     if not transcript_path.exists():
         raise FileNotFoundError(f"Transkrip tidak ditemukan: {transcript_path}")
 
-    # Step 2: Pick best clips via SumoPod LLM
+    # Step 2: Pick best clips via SumoPod LLM (reuse cache if present)
     if is_cancelled(job_id):
         raise JobCancelled("Job dihentikan oleh pengguna.")
     progress_cb("select_clips", 38)
-    log_cb(f"Memilih 1–{max_clips} momen terbaik via {settings.llm_model}...", "info")
-    segments_text = _format_segments(transcript_path)
-    clips, toks, used_model = llm.pick_clips(
-        niche=niche,
-        segments_text=segments_text,
-        video_title=video_title,
-        creator_name=uploader,
-        max_clips=max_clips,
-        use_cold_open=use_cold_open,
-    )
-    total_tokens += toks
-    log_cb(f"LLM ({used_model}) memilih {len(clips)} klip ({toks} token).", "info")
+    clips_json_path = workdir / "clips" / "clips.json"
+    clips: list[dict[str, Any]] | None = None
+    if clips_json_path.exists() and clips_json_path.stat().st_size > 0:
+        try:
+            cached = json.loads(clips_json_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(cached, list)
+                and 0 < len(cached) <= max_clips
+                and all(isinstance(x, dict) and "start" in x and "end" in x for x in cached)
+            ):
+                clips = cached
+                log_cb(f"Reuse clips.json cache ({len(clips)} klip), lewati panggilan LLM.", "info")
+        except json.JSONDecodeError:
+            clips = None
 
-    for i, c in enumerate(clips, 1):
-        c["id"] = c.get("id") or f"clip{i:02d}"
-        c["platforms"] = ["tiktok", "youtube", "facebook", "instagram"]
-        c["layout"] = c.get("layout") or ("face" if niche == "podcast" else "split")
+    if clips is None:
+        log_cb(f"Memilih 1–{max_clips} momen terbaik via {settings.llm_model}...", "info")
+        segments_text = _format_segments(transcript_path)
+        clips, toks, used_model = llm.pick_clips(
+            niche=niche,
+            segments_text=segments_text,
+            video_title=video_title,
+            creator_name=uploader,
+            max_clips=max_clips,
+            use_cold_open=use_cold_open,
+        )
+        total_tokens += toks
+        log_cb(f"LLM ({used_model}) memilih {len(clips)} klip ({toks} token).", "info")
 
-    (workdir / "clips" / "clips.json").write_text(
-        json.dumps(clips, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+        for i, c in enumerate(clips, 1):
+            c["id"] = c.get("id") or f"clip{i:02d}"
+            c["platforms"] = ["tiktok", "youtube", "facebook", "instagram"]
+            c["layout"] = c.get("layout") or ("face" if niche == "podcast" else "split")
 
-    # Step 3: Proofread subtitle words per clip
+        clips_json_path.write_text(
+            json.dumps(clips, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+    else:
+        for i, c in enumerate(clips, 1):
+            c["id"] = c.get("id") or f"clip{i:02d}"
+            c["platforms"] = c.get("platforms") or ["tiktok", "youtube", "facebook", "instagram"]
+            c["layout"] = c.get("layout") or ("face" if niche == "podcast" else "split")
+
+    # Step 3: Proofread subtitle words per clip (reuse cache if present)
     progress_cb("proofread", 50)
     fix_script = scripts_dir / "fix_words.py"
     word_files: dict[str, Path] = {}
@@ -484,6 +540,13 @@ def run_job_pipeline(job: dict[str, Any], log_cb: LogFn, progress_cb: ProgressFn
         cid = c["id"]
         c_start = float(c["start"])
         c_end = float(c["end"])
+        edits_path = workdir / "clips" / f"{cid}_edits.json"
+        out_words = workdir / "clips" / f"{cid}_words.json"
+        if out_words.exists() and out_words.stat().st_size > 0:
+            log_cb(f"Reuse subtitle cache {cid}_words.json.", "info")
+            word_files[cid] = out_words
+            continue
+
         dump_res = subprocess.run(
             [settings.video_python, str(fix_script), "dump", "--transcript", str(transcript_path), "--start", str(c_start), "--end", str(c_end)],
             capture_output=True, text=True, check=False,
@@ -497,8 +560,6 @@ def run_job_pipeline(job: dict[str, Any], log_cb: LogFn, progress_cb: ProgressFn
             except Exception as exc:
                 log_cb(f"Warn proofread {cid} dilewati: {exc}", "warn")
 
-        edits_path = workdir / "clips" / f"{cid}_edits.json"
-        out_words = workdir / "clips" / f"{cid}_words.json"
         edits_path.write_text(json.dumps(edits, indent=2, ensure_ascii=False), encoding="utf-8")
         subprocess.run(
             [settings.video_python, str(fix_script), "apply", "--transcript", str(transcript_path),

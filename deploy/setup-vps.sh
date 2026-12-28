@@ -49,7 +49,7 @@ echo "==> 5) Reuse venv pipeline video (${VIDEO_VENV})"
 if [ ! -x "${VIDEO_VENV}/bin/python" ]; then
   python3 -m venv "${VIDEO_VENV}"
   "${VIDEO_VENV}/bin/pip" install --upgrade pip
-  "${VIDEO_VENV}/bin/pip" install yt-dlp faster-whisper opencv-python-headless pillow numpy openai
+  "${VIDEO_VENV}/bin/pip" install yt-dlp faster-whisper "av==15.1.0" opencv-python-headless pillow numpy openai
 else
   echo "Reuse ${VIDEO_VENV} (sudah terpasang)."
 fi
