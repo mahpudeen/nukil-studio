@@ -58,6 +58,7 @@ export function TikTokPublishModal({
   const [publishId, setPublishId] = useState("");
   const [publishStatus, setPublishStatus] = useState("");
   const [publishError, setPublishError] = useState("");
+  const [privacyResetHint, setPrivacyResetHint] = useState("");
 
   useEffect(() => {
     if (!open) return;
@@ -72,6 +73,7 @@ export function TikTokPublishModal({
     setPublishId("");
     setPublishStatus("");
     setPublishError("");
+    setPrivacyResetHint("");
     setLoadError("");
     setCreator(null);
     setLoadingInfo(true);
@@ -87,6 +89,9 @@ export function TikTokPublishModal({
   useEffect(() => {
     if (brandedContent && privacyLevel === "SELF_ONLY") {
       setPrivacyLevel("");
+      setPrivacyResetHint(
+        "Privacy Level di-reset karena Branded Content tidak boleh Private. Pilih ulang Privacy Level sebelum Publish."
+      );
     }
   }, [brandedContent, privacyLevel]);
 
@@ -132,6 +137,15 @@ export function TikTokPublishModal({
     !missingDisclosureSelection &&
     !submitting &&
     !publishId;
+  const disabledReason = !creator
+    ? ""
+    : exceedsMaxDuration
+      ? "Durasi video melebihi batas akun TikTok"
+      : !privacyLevel
+        ? "Pilih Privacy Level terlebih dahulu"
+        : missingDisclosureSelection
+          ? "Pilih Your brand atau Branded content"
+          : "";
 
   async function handlePublish() {
     if (!canPublish) return;
@@ -284,7 +298,10 @@ export function TikTokPublishModal({
                   </label>
                   <select
                     value={privacyLevel}
-                    onChange={(e) => setPrivacyLevel(e.target.value)}
+                    onChange={(e) => {
+                      setPrivacyLevel(e.target.value);
+                      if (e.target.value) setPrivacyResetHint("");
+                    }}
                     disabled={!!publishId}
                     className="mt-1 w-full rounded-xl border border-white/15 bg-[#182235] px-3 py-2.5 text-sm text-[#F8FAFC] disabled:opacity-60"
                   >
@@ -299,6 +316,11 @@ export function TikTokPublishModal({
                       );
                     })}
                   </select>
+                  {privacyResetHint && (
+                    <p className="mt-1.5 rounded-lg border border-amber-400/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                      {privacyResetHint}
+                    </p>
+                  )}
                 </div>
 
                 {/* Interaction Settings — ALL default unchecked */}
@@ -459,6 +481,11 @@ export function TikTokPublishModal({
                 )}
 
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  {!publishId && !canPublish && !submitting && disabledReason && (
+                    <span className="mr-auto text-[11px] font-semibold text-amber-300">
+                      {disabledReason}
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={onClose}

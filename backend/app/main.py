@@ -1197,7 +1197,7 @@ def api_tiktok_callback(
 def api_tiktok_disconnect(niche: str):
     if niche not in ("podcast", "gaming"):
         raise HTTPException(status_code=400, detail="Niche harus podcast atau gaming.")
-    deleted = db.delete_tiktok_account(niche)
+    deleted = tiktok.revoke_account(niche)
     return {"deleted": deleted}
 
 

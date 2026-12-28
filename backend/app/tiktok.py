@@ -17,6 +17,7 @@ from .config import settings
 
 AUTH_URL = "https://www.tiktok.com/v2/auth/authorize/"
 TOKEN_URL = "https://open.tiktokapis.com/v2/oauth/token/"
+REVOKE_URL = "https://open.tiktokapis.com/v2/oauth/revoke/"
 USER_INFO_URL = "https://open.tiktokapis.com/v2/user/info/"
 CREATOR_INFO_URL = "https://open.tiktokapis.com/v2/post/publish/creator_info/query/"
 VIDEO_INIT_URL = "https://open.tiktokapis.com/v2/post/publish/video/init/"
@@ -109,6 +110,7 @@ def build_auth_url(niche: str, return_to: str = "/?tab=settings") -> str:
         "state": state,
         "code_challenge": challenge,
         "code_challenge_method": "S256",
+        "disable_auto_auth": "1",
     }
     return f"{AUTH_URL}?{urlencode(params)}"
 
@@ -221,6 +223,25 @@ def exchange_code(code: str, state: str) -> dict[str, Any]:
         "niche": niche,
         "return_to": return_to,
     }
+
+
+def revoke_account(niche: str) -> bool:
+    acc = db.get_tiktok_account(niche)
+    if acc and acc.get("access_token") and is_configured():
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                client.post(
+                    REVOKE_URL,
+                    data={
+                        "client_key": settings.tiktok_client_key.strip(),
+                        "client_secret": settings.tiktok_client_secret.strip(),
+                        "token": str(acc["access_token"]),
+                    },
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+        except Exception:
+            pass
+    return db.delete_tiktok_account(niche)
 
 
 def ensure_access_token(niche: str) -> tuple[str, dict[str, Any]]:
