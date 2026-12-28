@@ -92,44 +92,73 @@ def _signing_key() -> bytes:
     return hashlib.sha256(f"nukil-studio-v1:{settings.studio_password.strip()}".encode("utf-8")).digest()
 
 
-def _make_session_token() -> str:
-    exp = int(time.time()) + max(1, settings.studio_session_days) * 86400
-    payload = str(exp).encode("utf-8")
+def _make_session_token(role: str = "admin") -> str:
+    days = 7 if role == "reviewer" else max(1, settings.studio_session_days)
+    exp = int(time.time()) + days * 86400
+    payload = f"{role}:{exp}".encode("utf-8")
     sig = hmac.new(_signing_key(), payload, hashlib.sha256).hexdigest()
-    return f"{exp}.{sig}"
+    return f"{role}.{exp}.{sig}"
 
 
-def _verify_session_token(token: str) -> bool:
+def _verify_session_role(token: str) -> str | None:
     if not token or "." not in token:
-        return False
-    exp_str, sig = token.split(".", 1)
-    if not exp_str.isdigit():
-        return False
-    if int(exp_str) <= int(time.time()):
-        return False
-    expected = hmac.new(_signing_key(), exp_str.encode("utf-8"), hashlib.sha256).hexdigest()
-    return hmac.compare_digest(sig, expected)
+        return None
+    parts = token.split(".")
+    now = int(time.time())
+    if len(parts) == 3:
+        role, exp_str, sig = parts
+        if role not in ("admin", "reviewer") or not exp_str.isdigit():
+            return None
+        if int(exp_str) <= now:
+            return None
+        if role == "reviewer" and not settings.studio_reviewer_password.strip():
+            return None
+        expected = hmac.new(_signing_key(), f"{role}:{exp_str}".encode("utf-8"), hashlib.sha256).hexdigest()
+        return role if hmac.compare_digest(sig, expected) else None
+    if len(parts) == 2:
+        exp_str, sig = parts
+        if not exp_str.isdigit() or int(exp_str) <= now:
+            return None
+        expected = hmac.new(_signing_key(), exp_str.encode("utf-8"), hashlib.sha256).hexdigest()
+        return "admin" if hmac.compare_digest(sig, expected) else None
+    return None
+
+
+def _get_auth_role(request: Request) -> str | None:
+    secret = settings.studio_password.strip()
+    if not secret:
+        return "admin"
+    token = request.cookies.get(SESSION_COOKIE, "")
+    role = _verify_session_role(token)
+    if role:
+        return role
+    header_pw = request.headers.get("x-studio-password", "")
+    if header_pw and hmac.compare_digest(header_pw, secret):
+        return "admin"
+    return None
 
 
 def _is_authenticated(request: Request) -> bool:
-    secret = settings.studio_password.strip()
-    if not secret:
-        return True
-    token = request.cookies.get(SESSION_COOKIE, "")
-    if _verify_session_token(token):
-        return True
-    header_pw = request.headers.get("x-studio-password", "")
-    if header_pw and hmac.compare_digest(header_pw, secret):
-        return True
-    return False
+    return _get_auth_role(request) is not None
 
 
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api/") and path not in _PUBLIC_API_PATHS:
-        if settings.studio_password.strip() and not _is_authenticated(request):
-            return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+        if settings.studio_password.strip():
+            role = _get_auth_role(request)
+            if role is None:
+                return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+            if (
+                role == "reviewer"
+                and request.method not in ("GET", "HEAD")
+                and not path.startswith("/api/tiktok/")
+            ):
+                return JSONResponse(
+                    {"detail": "Mode demo reviewer (read-only): aksi ini dibatasi pada akun review."},
+                    status_code=403,
+                )
     return await call_next(request)
 
 
@@ -139,9 +168,11 @@ class LoginBody(BaseModel):
 
 @app.get("/api/auth/status")
 def api_auth_status(request: Request):
+    role = _get_auth_role(request)
     return {
         "auth_enabled": bool(settings.studio_password.strip()),
-        "authenticated": _is_authenticated(request),
+        "authenticated": role is not None,
+        "role": role or "",
     }
 
 
@@ -149,7 +180,7 @@ def api_auth_status(request: Request):
 def api_auth_login(body: LoginBody, request: Request):
     secret = settings.studio_password.strip()
     if not secret:
-        return {"ok": True, "authenticated": True}
+        return {"ok": True, "authenticated": True, "role": "admin"}
 
     ip = _client_ip(request)
     now = time.time()
@@ -158,18 +189,26 @@ def api_auth_login(body: LoginBody, request: Request):
         _LOGIN_FAILS[ip] = recent
         raise HTTPException(status_code=429, detail="Terlalu banyak percobaan gagal. Coba lagi 5 menit.")
 
-    if not hmac.compare_digest(body.password, secret):
+    reviewer_secret = settings.studio_reviewer_password.strip()
+    role: str | None = None
+    if hmac.compare_digest(body.password, secret):
+        role = "admin"
+    elif reviewer_secret and hmac.compare_digest(body.password, reviewer_secret):
+        role = "reviewer"
+
+    if role is None:
         recent.append(now)
         _LOGIN_FAILS[ip] = recent
         raise HTTPException(status_code=401, detail="Password salah.")
 
     _LOGIN_FAILS.pop(ip, None)
     is_secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
-    max_age = max(1, settings.studio_session_days) * 86400
-    resp = JSONResponse({"ok": True, "authenticated": True})
+    days = 7 if role == "reviewer" else max(1, settings.studio_session_days)
+    max_age = days * 86400
+    resp = JSONResponse({"ok": True, "authenticated": True, "role": role})
     resp.set_cookie(
         key=SESSION_COOKIE,
-        value=_make_session_token(),
+        value=_make_session_token(role),
         httponly=True,
         samesite="lax",
         path="/",
