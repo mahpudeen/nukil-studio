@@ -35,10 +35,11 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  authStatus: () => req<{ auth_enabled: boolean; authenticated: boolean }>("/api/auth/status"),
+  authStatus: () =>
+    req<{ auth_enabled: boolean; authenticated: boolean; role?: string }>("/api/auth/status"),
 
   login: (password: string) =>
-    req<{ ok: boolean; authenticated: boolean }>("/api/auth/login", {
+    req<{ ok: boolean; authenticated: boolean; role?: string }>("/api/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ password }),

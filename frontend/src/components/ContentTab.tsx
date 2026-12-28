@@ -93,9 +93,17 @@ interface Props {
   onSelect: (id: string | null) => void;
   onRefresh: () => void;
   onGoSchedule: () => void;
+  isReviewer?: boolean;
 }
 
-export function ContentTab({ contents, selectedId, onSelect, onRefresh, onGoSchedule }: Props) {
+export function ContentTab({
+  contents,
+  selectedId,
+  onSelect,
+  onRefresh,
+  onGoSchedule,
+  isReviewer = false,
+}: Props) {
   const [nicheFilter, setNicheFilter] = useState<"all" | "podcast" | "gaming">("all");
   const [statusFilter, setStatusFilter] = useState<"all" | ContentStatus>("all");
   const [search, setSearch] = useState("");
@@ -601,16 +609,23 @@ export function ContentTab({ contents, selectedId, onSelect, onRefresh, onGoSche
                         />
                         Instagram Reels
                       </label>
-                      <label className="flex cursor-pointer items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={platforms.includes("tiktok")}
-                          onChange={() => togglePlatform("tiktok")}
-                          className="h-4 w-4 accent-white"
-                        />
-                        TikTok
-                      </label>
+                      {!isReviewer && (
+                        <label className="flex cursor-pointer items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={platforms.includes("tiktok")}
+                            onChange={() => togglePlatform("tiktok")}
+                            className="h-4 w-4 accent-white"
+                          />
+                          TikTok
+                        </label>
+                      )}
                     </div>
+                    {isReviewer && (
+                      <p className="text-[11px] text-[#94A3B8]">
+                        Untuk TikTok, gunakan tombol Publish TikTok (Direct Post) untuk memilih privasi &amp; persetujuan secara manual.
+                      </p>
+                    )}
 
                     <div className="flex flex-wrap items-end gap-2.5">
                       <div className="flex-1 min-w-[190px]">

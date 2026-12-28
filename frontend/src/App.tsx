@@ -55,6 +55,7 @@ export default function App() {
   const [tab, setTab] = useState<TabKey>(getInitialTab);
   const [authState, setAuthState] = useState<"checking" | "locked" | "ready">("checking");
   const [authEnabled, setAuthEnabled] = useState(false);
+  const [authRole, setAuthRole] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loginLoading, setLoginLoading] = useState(false);
@@ -78,14 +79,17 @@ export default function App() {
       .authStatus()
       .then((res) => {
         setAuthEnabled(res.auth_enabled);
+        setAuthRole(res.role || "");
         setAuthState(!res.auth_enabled || res.authenticated ? "ready" : "locked");
       })
       .catch(() => {
+        setAuthRole("");
         setAuthState("locked");
       });
 
     const onUnauthorized = () => {
       setAuthEnabled(true);
+      setAuthRole("");
       setAuthState("locked");
     };
     window.addEventListener("nukil:unauthorized", onUnauthorized);
@@ -132,9 +136,10 @@ export default function App() {
     setLoginLoading(true);
     setLoginError("");
     try {
-      await api.login(password);
+      const res = await api.login(password);
       setPassword("");
       setAuthEnabled(true);
+      setAuthRole(res.role || "");
       setAuthState("ready");
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : "Password salah.");
@@ -154,6 +159,7 @@ export default function App() {
     setHealth(null);
     setPassword("");
     setLoginError("");
+    setAuthRole("");
     setAuthState("locked");
   }
 
@@ -359,6 +365,7 @@ export default function App() {
             onSelect={setSelectedContentId}
             onRefresh={refresh}
             onGoSchedule={() => setTab("schedule")}
+            isReviewer={authRole === "reviewer"}
           />
         )}
         {tab === "schedule" && (
