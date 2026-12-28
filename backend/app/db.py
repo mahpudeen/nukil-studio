@@ -122,6 +122,26 @@ def init_db() -> None:
                 refresh_expires_at INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS analytics_snapshots (
+                snapshot_date TEXT NOT NULL,
+                niche TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                followers INTEGER NOT NULL DEFAULT 0,
+                total_views INTEGER NOT NULL DEFAULT 0,
+                total_likes INTEGER NOT NULL DEFAULT 0,
+                video_count INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (snapshot_date, niche, platform)
+            );
+
+            CREATE TABLE IF NOT EXISTS analytics_insights (
+                niche TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                model TEXT NOT NULL DEFAULT '',
+                tokens_used INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
             """
         )
         # Seed default disabled weekend schedules
@@ -583,3 +603,101 @@ def delete_tiktok_account(niche: str) -> bool:
     with _lock, _connect() as conn:
         cur = conn.execute("DELETE FROM tiktok_accounts WHERE niche = ?", (niche,))
         return cur.rowcount > 0
+
+
+def upsert_analytics_snapshot(
+    snapshot_date: str,
+    niche: str,
+    platform: str,
+    followers: int,
+    total_views: int,
+    total_likes: int,
+    video_count: int,
+) -> None:
+    ts = now_iso()
+    with _lock, _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO analytics_snapshots (
+                snapshot_date, niche, platform, followers, total_views, total_likes, video_count, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(snapshot_date, niche, platform) DO UPDATE SET
+                followers = excluded.followers,
+                total_views = excluded.total_views,
+                total_likes = excluded.total_likes,
+                video_count = excluded.video_count,
+                updated_at = excluded.updated_at
+            """,
+            (
+                snapshot_date,
+                niche,
+                platform,
+                int(followers),
+                int(total_views),
+                int(total_likes),
+                int(video_count),
+                ts,
+            ),
+        )
+
+
+def list_analytics_snapshots(niche: str, limit_days: int = 30) -> list[dict[str, Any]]:
+    with _lock, _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM analytics_snapshots
+            WHERE niche = ?
+            ORDER BY snapshot_date ASC, platform ASC
+            """,
+            (niche,),
+        ).fetchall()
+    items = [dict(r) for r in rows]
+    dates = sorted({str(r["snapshot_date"]) for r in items})
+    if len(dates) > limit_days:
+        keep = set(dates[-limit_days:])
+        items = [r for r in items if str(r["snapshot_date"]) in keep]
+    return items
+
+
+def get_analytics_insight(niche: str) -> dict[str, Any] | None:
+    with _lock, _connect() as conn:
+        row = conn.execute("SELECT * FROM analytics_insights WHERE niche = ?", (niche,)).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    try:
+        insight = json.loads(d.pop("payload_json") or "{}")
+    except json.JSONDecodeError:
+        insight = {}
+    return {
+        "niche": d["niche"],
+        "insight": insight,
+        "model": d.get("model") or "",
+        "tokens_used": int(d.get("tokens_used") or 0),
+        "created_at": d.get("created_at") or "",
+    }
+
+
+def save_analytics_insight(niche: str, insight: dict[str, Any], model: str, tokens_used: int) -> dict[str, Any]:
+    ts = now_iso()
+    payload = json.dumps(insight, ensure_ascii=False)
+    with _lock, _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO analytics_insights (niche, payload_json, model, tokens_used, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(niche) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                model = excluded.model,
+                tokens_used = excluded.tokens_used,
+                created_at = excluded.created_at
+            """,
+            (niche, payload, model, int(tokens_used), ts),
+        )
+    return {
+        "niche": niche,
+        "insight": insight,
+        "model": model,
+        "tokens_used": int(tokens_used),
+        "created_at": ts,
+    }

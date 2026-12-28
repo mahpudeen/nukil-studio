@@ -1,4 +1,6 @@
 import type {
+  AnalyticsInsightRecord,
+  AnalyticsResponse,
   ClipMeta,
   ContentItem,
   CreatorItem,
@@ -274,4 +276,12 @@ export const api = {
       `/api/tiktok/publish/status?${qs.toString()}`
     );
   },
+
+  getAnalytics: (niche: Niche, force = false) =>
+    req<AnalyticsResponse>(`/api/analytics?niche=${niche}&force=${force ? "true" : "false"}`),
+
+  runAnalyticsInsight: (niche: Niche) =>
+    req<AnalyticsInsightRecord & { ok: boolean }>(`/api/analytics/ai-insight?niche=${niche}`, {
+      method: "POST",
+    }),
 };

@@ -244,3 +244,91 @@ export interface TikTokPublishStatusData {
   publicaly_available_post_id?: number[];
   uploaded_bytes?: number;
 }
+
+export type AnalyticsPlatformKey = "youtube" | "facebook" | "instagram" | "tiktok";
+
+export interface AnalyticsVideoItem {
+  id: string;
+  platform: Exclude<AnalyticsPlatformKey, "tiktok">;
+  title: string;
+  published_at: string;
+  duration_sec: number | null;
+  thumbnail_url: string;
+  url: string;
+  views: number | null;
+  likes: number;
+  comments: number;
+  engagement_rate: number | null;
+  caption: string;
+}
+
+export interface AnalyticsPlatformSummary {
+  platform: AnalyticsPlatformKey;
+  connected: boolean;
+  account_name: string;
+  handle: string;
+  avatar_url: string;
+  profile_url: string;
+  followers: number | null;
+  followers_delta: number | null;
+  total_views: number | null;
+  views_delta: number | null;
+  video_count: number | null;
+  recent_views: number;
+  recent_likes: number;
+  recent_comments: number;
+  avg_views: number | null;
+  videos: AnalyticsVideoItem[];
+  note: string;
+  error: string;
+}
+
+export interface AnalyticsSnapshotRow {
+  snapshot_date: string;
+  niche: Niche;
+  platform: string;
+  followers: number;
+  total_views: number;
+  total_likes: number;
+  video_count: number;
+  updated_at: string;
+}
+
+export interface AnalyticsAiInsight {
+  score: number;
+  grade_label: string;
+  summary: string;
+  top_patterns: string[];
+  weak_points: string[];
+  best_posting_times: string[];
+  next_ideas: { title: string; angle: string }[];
+  platform_tips: {
+    youtube?: string;
+    facebook?: string;
+    instagram?: string;
+  };
+}
+
+export interface AnalyticsInsightRecord {
+  niche: Niche;
+  insight: AnalyticsAiInsight;
+  model: string;
+  tokens_used: number;
+  created_at: string;
+}
+
+export interface AnalyticsResponse {
+  niche: Niche;
+  fetched_at: string;
+  summary: {
+    total_followers: number;
+    total_views: number;
+    total_likes: number;
+    total_comments: number;
+    total_videos_fetched: number;
+  };
+  platforms: Record<AnalyticsPlatformKey, AnalyticsPlatformSummary>;
+  videos: AnalyticsVideoItem[];
+  snapshots: AnalyticsSnapshotRow[];
+  last_insight: AnalyticsInsightRecord | null;
+}

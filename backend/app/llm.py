@@ -241,3 +241,135 @@ Transkrip kandidat lengkap (timestamp detik absolut):
     if not isinstance(parsed, dict) or not isinstance(parsed.get("clip"), dict):
         raise RuntimeError("Output AI improve tidak valid.")
     return parsed, tokens, model
+
+
+def _fmt_wib_hour(iso_str: str) -> str:
+    if not iso_str:
+        return "-"
+    try:
+        import datetime as dt
+
+        s = iso_str.replace("Z", "+00:00")
+        if s.endswith("+0000"):
+            s = s[:-5] + "+00:00"
+        d = dt.datetime.fromisoformat(s)
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=dt.timezone.utc)
+        wib = d.astimezone(dt.timezone(dt.timedelta(hours=7)))
+        return wib.strftime("%Y-%m-%d %H:%M WIB")
+    except Exception:
+        return iso_str[:16]
+
+
+def _extract_source_credit(caption: str) -> str:
+    for line in (caption or "").splitlines():
+        st = line.strip()
+        if st.lower().startswith("sc:"):
+            return st[:90]
+    return ""
+
+
+def analyze_account_performance(niche: str, analytics_data: dict[str, Any]) -> tuple[dict[str, Any], int, str]:
+    brand = "Nukil Podcast" if niche == "podcast" else "Nukil Gaming"
+    platforms = analytics_data.get("platforms") or {}
+    videos = list(analytics_data.get("videos") or [])
+
+    # Pilih sampel kompak agar hemat token: top 12 (views/likes) + 8 terbaru + 5 terendah
+    selected_ids: set[str] = set()
+    sampled: list[dict[str, Any]] = []
+
+    def add_items(items: list[dict[str, Any]], limit: int) -> None:
+        count = 0
+        for it in items:
+            key = f"{it.get('platform')}:{it.get('id')}"
+            if key in selected_ids:
+                continue
+            selected_ids.add(key)
+            sampled.append(it)
+            count += 1
+            if count >= limit:
+                break
+
+    by_perf = sorted(
+        videos,
+        key=lambda v: (int(v.get("views") or 0), int(v.get("likes") or 0), int(v.get("comments") or 0)),
+        reverse=True,
+    )
+    by_new = sorted(videos, key=lambda v: str(v.get("published_at") or ""), reverse=True)
+    with_views = [v for v in videos if v.get("views") is not None]
+    by_low = sorted(with_views, key=lambda v: (int(v.get("views") or 0), int(v.get("likes") or 0)))
+
+    add_items(by_perf, 12)
+    add_items(by_new, 8)
+    add_items(by_low, 5)
+
+    platform_lines = []
+    for pname in ("youtube", "facebook", "instagram", "tiktok"):
+        p = platforms.get(pname) or {}
+        if not p.get("connected"):
+            platform_lines.append(f"- {pname.upper()}: belum terhubung")
+            continue
+        if p.get("error"):
+            platform_lines.append(f"- {pname.upper()}: error ({p.get('error')})")
+            continue
+        platform_lines.append(
+            f"- {pname.upper()} ({p.get('handle') or p.get('account_name')}): "
+            f"followers={p.get('followers')}, total_views={p.get('total_views')}, "
+            f"video_count={p.get('video_count')}, recent_likes={p.get('recent_likes')}, "
+            f"recent_comments={p.get('recent_comments')}, avg_views={p.get('avg_views')}"
+        )
+
+    video_lines = []
+    for v in sampled:
+        src = _extract_source_credit(str(v.get("caption") or ""))
+        src_part = f" | {src}" if src else ""
+        views_val = "N/A" if v.get("views") is None else str(v.get("views"))
+        eng_val = "N/A" if v.get("engagement_rate") is None else f"{v.get('engagement_rate')}%"
+        dur_val = f"{v.get('duration_sec')}s" if v.get("duration_sec") else "-"
+        video_lines.append(
+            f"[{v.get('platform')}] {str(v.get('title') or '')[:85]} | "
+            f"views={views_val} likes={v.get('likes', 0)} comments={v.get('comments', 0)} "
+            f"eng={eng_val} dur={dur_val} at={_fmt_wib_hour(str(v.get('published_at') or ''))}{src_part}"
+        )
+
+    system_prompt = (
+        f"Kamu adalah konsultan growth short-form video Indonesia (YouTube Shorts, Facebook Reels, "
+        f"Instagram Reels, TikTok) untuk brand {brand}. "
+        f"Analisa harus jujur, tajam, spesifik berdasarkan angka nyata, bukan basa-basi. "
+        f"Balas HANYA JSON valid."
+    )
+    user_prompt = f"""
+Brand: {brand} ({niche})
+Ringkasan Platform:
+{chr(10).join(platform_lines)}
+
+Sampel Performa Video ({len(sampled)} dari total {len(videos)} konten terbaru):
+{chr(10).join(video_lines) if video_lines else "(belum ada data video)"}
+
+Catatan: Instagram belum menyertakan views/reach karena butuh izin instagram_manage_insights; TikTok belum menyertakan metrik Display API. Jangan mengarang angka yang tidak ada.
+
+Balas HANYA JSON valid dengan struktur persis ini (Bahasa Indonesia):
+{{
+  "score": 75,
+  "grade_label": "Tumbuh Cepat",
+  "summary": "Ringkasan lugas 2-3 kalimat berbasis angka nyata.",
+  "top_patterns": ["Pola pemenang 1 dengan bukti angka/kreator/judul", "Pola 2", "Pola 3"],
+  "weak_points": ["Kelemahan 1 + langkah perbaikan konkret", "Kelemahan 2"],
+  "best_posting_times": ["HH:MM-HH:MM WIB (alasan singkat berdasarkan data)", "Slot kedua"],
+  "next_ideas": [
+    {{"title": "Ide hook/judul konkret 1", "angle": "Alasan singkat kenapa berpotensi viral"}},
+    {{"title": "Ide hook/judul konkret 2", "angle": "Alasan singkat kenapa berpotensi viral"}},
+    {{"title": "Ide hook/judul konkret 3", "angle": "Alasan singkat kenapa berpotensi viral"}}
+  ],
+  "platform_tips": {{
+    "youtube": "Saran spesifik YouTube Shorts",
+    "facebook": "Saran spesifik Facebook Reels",
+    "instagram": "Saran spesifik Instagram Reels"
+  }}
+}}
+""".strip()
+
+    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=1600, temperature=0.35)
+    if not isinstance(parsed, dict):
+        raise RuntimeError("Output analisa AI tidak valid.")
+    return parsed, tokens, model

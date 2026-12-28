@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  BarChart3,
   CalendarCheck2,
   CalendarClock,
   Clapperboard,
@@ -18,17 +19,19 @@ import { GenerateTab } from "./components/GenerateTab";
 import { JobsTab } from "./components/JobsTab";
 import { ContentTab } from "./components/ContentTab";
 import { ScheduleTab } from "./components/ScheduleTab";
+import { AnalyticsTab } from "./components/AnalyticsTab";
 import { CreatorsTab } from "./components/CreatorsTab";
 import { AutopilotTab } from "./components/AutopilotTab";
 import { SettingsTab } from "./components/SettingsTab";
 
-type TabKey = "generate" | "jobs" | "content" | "schedule" | "creators" | "autopilot" | "settings";
+type TabKey = "generate" | "jobs" | "content" | "schedule" | "analytics" | "creators" | "autopilot" | "settings";
 
 const VALID_TABS: TabKey[] = [
   "generate",
   "jobs",
   "content",
   "schedule",
+  "analytics",
   "creators",
   "autopilot",
   "settings",
@@ -110,7 +113,7 @@ export default function App() {
       setOauthError(ttErr);
       setTab("settings");
       window.history.replaceState({}, "", "/");
-    } else if (tabParam && ["generate", "jobs", "content", "schedule", "creators", "autopilot", "settings"].includes(tabParam)) {
+    } else if (tabParam && VALID_TABS.includes(tabParam)) {
       setTab(tabParam);
     } else if (cid) {
       setSelectedContentId(cid);
@@ -183,6 +186,7 @@ export default function App() {
     { key: "jobs", label: `Jobs (${jobs.length})`, icon: Clapperboard },
     { key: "content", label: `Content (${contents.length})`, icon: FolderKanban },
     { key: "schedule", label: `Schedule (${scheduledCount})`, icon: CalendarCheck2 },
+    { key: "analytics", label: "Analytics", icon: BarChart3 },
     { key: "creators", label: "Kreator", icon: Users },
     { key: "autopilot", label: "Autopilot", icon: CalendarClock },
     { key: "settings", label: "Settings", icon: Settings },
@@ -364,6 +368,7 @@ export default function App() {
             onOpenContent={handleOpenContent}
           />
         )}
+        {tab === "analytics" && <AnalyticsTab />}
         {tab === "creators" && <CreatorsTab />}
         {tab === "autopilot" && <AutopilotTab onJobCreated={handleJobCreated} />}
         {tab === "settings" && (

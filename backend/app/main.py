@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import creators, db, llm, pipeline, scheduler, tiktok
+from . import analytics, creators, db, llm, pipeline, scheduler, tiktok
 from .config import settings
 from .worker import broker, worker
 
@@ -1131,6 +1131,30 @@ def api_test_llm():
 @app.get("/api/settings/social-status")
 def api_social_status():
     return tiktok.get_social_status()
+
+
+@app.get("/api/analytics")
+def api_get_analytics(
+    niche: str = Query("podcast", pattern="^(podcast|gaming)$"),
+    force: bool = Query(False),
+):
+    try:
+        return analytics.get_niche_analytics(niche=niche, force=force)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/analytics/ai-insight")
+def api_analytics_ai_insight(
+    niche: str = Query("podcast", pattern="^(podcast|gaming)$"),
+):
+    try:
+        data = analytics.get_niche_analytics(niche=niche, force=False)
+        insight, tokens, model = llm.analyze_account_performance(niche, data)
+        saved = db.save_analytics_insight(niche=niche, insight=insight, model=model, tokens_used=tokens)
+        return {"ok": True, **saved}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @app.get("/api/tiktok/auth")
