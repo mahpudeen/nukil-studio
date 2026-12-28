@@ -204,9 +204,11 @@ export default function App() {
       <div className="flex min-h-screen items-center justify-center bg-[#121926] px-4 text-[#F8FAFC]">
         <div className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#182235] p-6 shadow-2xl shadow-black/40">
           <div className="mb-6 flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#08E8F8]/40 bg-[#121926] text-base font-black text-[#FF8A00]">
-              N
-            </div>
+            <img
+              src="/favicon.svg"
+              alt="Nukil Studio"
+              className="h-11 w-11 rounded-xl border border-white/10"
+            />
             <div>
               <h1 className="text-base font-extrabold tracking-wide">
                 NUKIL <span className="text-[#08E8F8]">STUDIO</span>
@@ -271,9 +273,11 @@ export default function App() {
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[#121926]/90 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#08E8F8]/40 bg-[#182235] text-sm font-black text-[#FF8A00]">
-              N
-            </div>
+            <img
+              src="/favicon.svg"
+              alt="Nukil Studio"
+              className="h-9 w-9 rounded-xl border border-white/10"
+            />
             <div>
               <p className="text-sm font-extrabold tracking-wide">
                 NUKIL <span className="text-[#08E8F8]">STUDIO</span>
