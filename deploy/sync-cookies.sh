@@ -13,6 +13,10 @@ yt-dlp --no-update --cookies-from-browser "$BROWSER" --cookies "$TMP_COOKIES" \
   --skip-download --no-warnings "https://www.youtube.com/watch?v=jNQXAC9IVRw" >/dev/null
 
 echo "==> Upload ke ${TARGET%/}/api/settings/cookies"
-curl -sfS -X POST -F "file=@${TMP_COOKIES};filename=cookies.txt" "${TARGET%/}/api/settings/cookies"
+AUTH_HEADER=()
+if [ -n "${STUDIO_PASSWORD:-}" ]; then
+  AUTH_HEADER=(-H "X-Studio-Password: ${STUDIO_PASSWORD}")
+fi
+curl -sfS "${AUTH_HEADER[@]}" -X POST -F "file=@${TMP_COOKIES};filename=cookies.txt" "${TARGET%/}/api/settings/cookies"
 echo ""
 echo "Selesai!"

@@ -3,7 +3,11 @@ import {
   CalendarCheck2,
   CalendarClock,
   Clapperboard,
+  Eye,
+  EyeOff,
   FolderKanban,
+  Lock,
+  LogOut,
   Settings,
   Sparkles,
   Users,
@@ -46,6 +50,12 @@ function getInitialTab(): TabKey {
 
 export default function App() {
   const [tab, setTab] = useState<TabKey>(getInitialTab);
+  const [authState, setAuthState] = useState<"checking" | "locked" | "ready">("checking");
+  const [authEnabled, setAuthEnabled] = useState(false);
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginError, setLoginError] = useState("");
   const [jobs, setJobs] = useState<Job[]>([]);
   const [contents, setContents] = useState<ContentItem[]>([]);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
@@ -61,6 +71,26 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    api
+      .authStatus()
+      .then((res) => {
+        setAuthEnabled(res.auth_enabled);
+        setAuthState(!res.auth_enabled || res.authenticated ? "ready" : "locked");
+      })
+      .catch(() => {
+        setAuthState("locked");
+      });
+
+    const onUnauthorized = () => {
+      setAuthEnabled(true);
+      setAuthState("locked");
+    };
+    window.addEventListener("nukil:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("nukil:unauthorized", onUnauthorized);
+  }, []);
+
+  useEffect(() => {
+    if (authState !== "ready") return;
     refresh();
     const qs = new URLSearchParams(window.location.search);
     const jid = qs.get("job");
@@ -91,7 +121,38 @@ export default function App() {
     }
     const timer = setInterval(refresh, 10000);
     return () => clearInterval(timer);
-  }, [refresh]);
+  }, [authState, refresh]);
+
+  async function handleLogin(e: React.FormEvent) {
+    e.preventDefault();
+    if (!password.trim()) return;
+    setLoginLoading(true);
+    setLoginError("");
+    try {
+      await api.login(password);
+      setPassword("");
+      setAuthEnabled(true);
+      setAuthState("ready");
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : "Password salah.");
+    } finally {
+      setLoginLoading(false);
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await api.logout();
+    } catch {
+      /* ignore */
+    }
+    setJobs([]);
+    setContents([]);
+    setHealth(null);
+    setPassword("");
+    setLoginError("");
+    setAuthState("locked");
+  }
 
   function handleJobCreated(job: Job) {
     setJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
@@ -127,6 +188,84 @@ export default function App() {
     { key: "settings", label: "Settings", icon: Settings },
   ];
 
+  if (authState === "checking") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#121926] text-[#94A3B8]">
+        <div className="flex items-center gap-2.5 text-sm font-semibold">
+          <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#08E8F8]" />
+          Memuat Nukil Studio...
+        </div>
+      </div>
+    );
+  }
+
+  if (authState === "locked") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#121926] px-4 text-[#F8FAFC]">
+        <div className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#182235] p-6 shadow-2xl shadow-black/40">
+          <div className="mb-6 flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#08E8F8]/40 bg-[#121926] text-base font-black text-[#FF8A00]">
+              N
+            </div>
+            <div>
+              <h1 className="text-base font-extrabold tracking-wide">
+                NUKIL <span className="text-[#08E8F8]">STUDIO</span>
+              </h1>
+              <p className="text-xs text-[#94A3B8]">content.nukil.my.id</p>
+            </div>
+          </div>
+
+          <form onSubmit={handleLogin} className="space-y-4">
+            <div>
+              <label htmlFor="studio-password" className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-[#CBD5E1]">
+                <Lock className="h-3.5 w-3.5 text-[#FF8A00]" />
+                Password Studio
+              </label>
+              <div className="relative">
+                <input
+                  id="studio-password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  autoFocus
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Masukkan password..."
+                  className="w-full rounded-xl border border-white/15 bg-[#121926] py-2.5 pr-10 pl-3.5 text-sm text-[#F8FAFC] placeholder:text-[#64748B] focus:border-[#08E8F8] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? "Sembunyikan password" : "Lihat password"}
+                  className="absolute inset-y-0 right-2.5 flex items-center text-[#94A3B8] hover:text-[#F8FAFC]"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            {loginError && (
+              <p className="rounded-lg border border-rose-400/35 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-300">
+                {loginError}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={loginLoading || !password.trim()}
+              className="w-full rounded-xl bg-[#FF8A00] py-2.5 text-sm font-extrabold text-[#121926] transition hover:bg-[#FF9F1C] disabled:opacity-50"
+            >
+              {loginLoading ? "Memverifikasi..." : "Masuk Studio"}
+            </button>
+
+            <p className="text-center text-[11px] text-[#94A3B8]">
+              Sesi tersimpan otomatis 180 hari di perangkat ini.
+            </p>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#121926] text-[#F8FAFC]">
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[#121926]/90 backdrop-blur-md">
@@ -156,6 +295,16 @@ export default function App() {
               />
               {health?.active_job_id ? "Rendering" : "Idle"}
             </span>
+            {authEnabled && (
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1 font-bold text-[#CBD5E1] transition hover:border-white/30 hover:bg-white/10 hover:text-[#F8FAFC]"
+              >
+                <LogOut className="h-3 w-3" />
+                Keluar
+              </button>
+            )}
           </div>
         </div>
 

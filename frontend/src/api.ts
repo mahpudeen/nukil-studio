@@ -16,6 +16,9 @@ import type {
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
+  if (res.status === 401 && !url.startsWith("/api/auth/")) {
+    window.dispatchEvent(new Event("nukil:unauthorized"));
+  }
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     try {
@@ -30,6 +33,17 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  authStatus: () => req<{ auth_enabled: boolean; authenticated: boolean }>("/api/auth/status"),
+
+  login: (password: string) =>
+    req<{ ok: boolean; authenticated: boolean }>("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    }),
+
+  logout: () => req<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+
   health: () => req<HealthInfo>("/api/health"),
 
   scan: (niche: Niche, days = 2) =>

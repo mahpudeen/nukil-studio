@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     app_host: str = "127.0.0.1"
     app_port: int = 8000
     public_base_url: str = "https://content.nukil.my.id"
+    studio_password: str = ""
+    studio_session_days: int = 180
 
     data_dir: str = "./data"
     skills_dir: str = "/Users/mahpudeen/.gemini/config/skills"

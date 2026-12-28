@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import hashlib
+import hmac
 import json
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,8 +16,8 @@ from typing import Any, Optional
 
 from urllib.parse import urlencode
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -62,6 +65,125 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Nukil Studio API", version="1.0.0", lifespan=lifespan)
+
+SESSION_COOKIE = "nukil_session"
+_LOGIN_FAILS: dict[str, list[float]] = {}
+_LOGIN_MAX_FAILS = 10
+_LOGIN_WINDOW_SEC = 300
+_PUBLIC_API_PATHS = {
+    "/api/auth/status",
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/api/tiktok/callback",
+}
+
+
+def _client_ip(request: Request) -> str:
+    cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+    if cf_ip:
+        return cf_ip
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _signing_key() -> bytes:
+    return hashlib.sha256(f"nukil-studio-v1:{settings.studio_password.strip()}".encode("utf-8")).digest()
+
+
+def _make_session_token() -> str:
+    exp = int(time.time()) + max(1, settings.studio_session_days) * 86400
+    payload = str(exp).encode("utf-8")
+    sig = hmac.new(_signing_key(), payload, hashlib.sha256).hexdigest()
+    return f"{exp}.{sig}"
+
+
+def _verify_session_token(token: str) -> bool:
+    if not token or "." not in token:
+        return False
+    exp_str, sig = token.split(".", 1)
+    if not exp_str.isdigit():
+        return False
+    if int(exp_str) <= int(time.time()):
+        return False
+    expected = hmac.new(_signing_key(), exp_str.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected)
+
+
+def _is_authenticated(request: Request) -> bool:
+    secret = settings.studio_password.strip()
+    if not secret:
+        return True
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if _verify_session_token(token):
+        return True
+    header_pw = request.headers.get("x-studio-password", "")
+    if header_pw and hmac.compare_digest(header_pw, secret):
+        return True
+    return False
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path not in _PUBLIC_API_PATHS:
+        if settings.studio_password.strip() and not _is_authenticated(request):
+            return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+    return await call_next(request)
+
+
+class LoginBody(BaseModel):
+    password: str = Field(min_length=1)
+
+
+@app.get("/api/auth/status")
+def api_auth_status(request: Request):
+    return {
+        "auth_enabled": bool(settings.studio_password.strip()),
+        "authenticated": _is_authenticated(request),
+    }
+
+
+@app.post("/api/auth/login")
+def api_auth_login(body: LoginBody, request: Request):
+    secret = settings.studio_password.strip()
+    if not secret:
+        return {"ok": True, "authenticated": True}
+
+    ip = _client_ip(request)
+    now = time.time()
+    recent = [t for t in _LOGIN_FAILS.get(ip, []) if now - t < _LOGIN_WINDOW_SEC]
+    if len(recent) >= _LOGIN_MAX_FAILS:
+        _LOGIN_FAILS[ip] = recent
+        raise HTTPException(status_code=429, detail="Terlalu banyak percobaan gagal. Coba lagi 5 menit.")
+
+    if not hmac.compare_digest(body.password, secret):
+        recent.append(now)
+        _LOGIN_FAILS[ip] = recent
+        raise HTTPException(status_code=401, detail="Password salah.")
+
+    _LOGIN_FAILS.pop(ip, None)
+    is_secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    max_age = max(1, settings.studio_session_days) * 86400
+    resp = JSONResponse({"ok": True, "authenticated": True})
+    resp.set_cookie(
+        key=SESSION_COOKIE,
+        value=_make_session_token(),
+        httponly=True,
+        samesite="lax",
+        path="/",
+        max_age=max_age,
+        secure=is_secure,
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+def api_auth_logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(key=SESSION_COOKIE, path="/")
+    return resp
 
 
 class CreateJobBody(BaseModel):
