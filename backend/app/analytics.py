@@ -588,21 +588,37 @@ _REPURPOSE_STOPWORDS = {
 }
 
 
+def _strip_meta_lines(text: str) -> str:
+    kept: list[str] = []
+    for line in (text or "").splitlines():
+        st = line.strip()
+        if not st:
+            continue
+        low = st.lower()
+        if low.startswith("sc:") or low.startswith("sumber:") or low.startswith("source:"):
+            continue
+        # Remove hashtags so creator/brand tags don't create false matches
+        st = re.sub(r"#[a-z0-9_]+", " ", st, flags=re.IGNORECASE)
+        kept.append(st)
+    return " ".join(kept)
+
+
 def _sig_tokens(text: str) -> set[str]:
-    words = re.findall(r"[a-z0-9]{4,}", (text or "").lower())
+    cleaned = _strip_meta_lines(text)
+    words = re.findall(r"[a-z0-9]{4,}", cleaned.lower())
     return {w for w in words if w not in _REPURPOSE_STOPWORDS}
 
 
 def _has_cross_match(video: dict[str, Any], candidates: list[dict[str, Any]]) -> bool:
-    v_toks = _sig_tokens(f"{video.get('title', '')} {video.get('caption', '')}")
+    v_toks = _sig_tokens(f"{video.get('title', '')}\n{video.get('caption', '')}")
     v_dur = _safe_int(video.get("duration_sec"))
     for c in candidates:
-        c_toks = _sig_tokens(f"{c.get('title', '')} {c.get('caption', '')}")
+        c_toks = _sig_tokens(f"{c.get('title', '')}\n{c.get('caption', '')}")
         if not v_toks or not c_toks:
             continue
         inter = v_toks & c_toks
         union = v_toks | c_toks
-        if len(inter) >= 3 or (union and len(inter) / len(union) >= 0.25):
+        if len(inter) >= 4 or (union and len(inter) / len(union) >= 0.30 and len(inter) >= 2):
             return True
         c_dur = _safe_int(c.get("duration_sec"))
         if v_dur > 0 and c_dur > 0 and abs(v_dur - c_dur) <= 3 and len(inter) >= 2:
