@@ -30,7 +30,7 @@ def _extract_json(text: str) -> Any:
 def chat_json(
     system_prompt: str,
     user_prompt: str,
-    max_tokens: int = 1800,
+    max_tokens: int = 4096,
     temperature: float = 0.35,
 ) -> tuple[Any, int, str]:
     """Panggil NBytes OpenAI-compatible API dengan fallback model otomatis."""
@@ -47,34 +47,42 @@ def chat_json(
     if settings.llm_fallback_model and settings.llm_fallback_model != settings.llm_model:
         models.append(settings.llm_fallback_model)
 
-    last_err: Exception | None = None
+    errors: list[str] = []
     for model in models:
-        payload = {
+        payload: dict[str, Any] = {
             "model": model,
             "temperature": temperature,
             "max_tokens": max_tokens,
+            "reasoning_effort": "low",
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
         }
         try:
-            with httpx.Client(timeout=75.0, follow_redirects=True) as client:
+            with httpx.Client(timeout=90.0, follow_redirects=True) as client:
                 resp = client.post(endpoint, headers=headers, json=payload)
+                if resp.status_code == 400 and "reasoning" in resp.text.lower():
+                    payload.pop("reasoning_effort", None)
+                    resp = client.post(endpoint, headers=headers, json=payload)
             if resp.status_code in (429, 500, 502, 503, 504):
-                last_err = RuntimeError(f"Model {model} HTTP {resp.status_code}: {resp.text[:240]}")
+                errors.append(f"{model}: HTTP {resp.status_code} {resp.text[:160]}")
                 continue
             resp.raise_for_status()
             data = resp.json()
-            content = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            finish_reason = choice.get("finish_reason") or ""
+            content = (choice["message"].get("content") or "").strip()
+            if not content:
+                raise RuntimeError(f"content kosong (finish_reason={finish_reason})")
             usage = data.get("usage") or {}
             tokens = int(usage.get("total_tokens") or (usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)))
             return _extract_json(content), tokens, model
         except Exception as exc:
-            last_err = exc
+            errors.append(f"{model}: {exc}")
             continue
 
-    raise RuntimeError(f"Semua model LLM gagal: {last_err}")
+    raise RuntimeError("Semua model LLM gagal: " + " | ".join(errors))
 
 
 def test_connection() -> dict[str, Any]:
@@ -85,7 +93,7 @@ def test_connection() -> dict[str, Any]:
         parsed, tokens, model = chat_json(
             "Reply strictly with JSON: {\"ok\": true}",
             "ping",
-            max_tokens=30,
+            max_tokens=200,
             temperature=0.0,
         )
         ms = int((time.monotonic() - t0) * 1000)
@@ -145,7 +153,7 @@ Transkrip kandidat (dengan timestamp detik absolut):
 {segments_text[:18000]}
 """.strip()
 
-    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=2000, temperature=0.4)
+    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=4096, temperature=0.4)
     if not isinstance(parsed, list) or not parsed:
         raise RuntimeError("Output LLM bukan array klip valid.")
     return parsed[:max_clips], tokens, model
@@ -171,7 +179,7 @@ Daftar kata berindeks:
 {words_dump_text[:12000]}
 """.strip()
 
-    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=900, temperature=0.1)
+    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=4096, temperature=0.1)
     if not isinstance(parsed, dict):
         return {}, tokens, model
     return {str(k): str(v) for k, v in parsed.items() if str(v).strip()}, tokens, model
@@ -237,7 +245,7 @@ Transkrip kandidat lengkap (timestamp detik absolut):
 {segments_text[:14000] if segments_text else "(tidak tersedia)"}
 """.strip()
 
-    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=2000, temperature=0.35)
+    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=4096, temperature=0.35)
     if not isinstance(parsed, dict) or not isinstance(parsed.get("clip"), dict):
         raise RuntimeError("Output AI improve tidak valid.")
     return parsed, tokens, model
@@ -369,7 +377,7 @@ Balas HANYA JSON valid dengan struktur persis ini (Bahasa Indonesia):
 }}
 """.strip()
 
-    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=1600, temperature=0.35)
+    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=4096, temperature=0.35)
     if not isinstance(parsed, dict):
         raise RuntimeError("Output analisa AI tidak valid.")
     return parsed, tokens, model

@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://www.nbytes.id/v1"
     llm_api_key: str = ""
     llm_model: str = "deepseek-v4.1-flash-hemat"
-    llm_fallback_model: str = "glm-5.3-hemat"
+    llm_fallback_model: str = "deepseek-v4.1-flash-fast-hemat"
 
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
