@@ -145,6 +145,10 @@ def init_db() -> None:
             """
         )
         # Seed default disabled weekend schedules
+        try:
+            conn.execute("ALTER TABLE schedules ADD COLUMN planner TEXT NOT NULL DEFAULT 'auto'")
+        except sqlite3.OperationalError:
+            pass
         conn.execute(
             """
             INSERT OR IGNORE INTO schedules (niche, enabled, days, hour, minute, auto_upload, max_clips)
@@ -301,6 +305,7 @@ def list_schedules() -> list[dict[str, Any]]:
             d = dict(r)
             d["enabled"] = bool(d["enabled"])
             d["auto_upload"] = bool(d["auto_upload"])
+            d["planner"] = d.get("planner") or "auto"
             out.append(d)
         return out
 
@@ -313,15 +318,26 @@ def update_schedule(
     minute: int,
     auto_upload: bool,
     max_clips: int,
+    planner: str = "auto",
 ) -> dict[str, Any] | None:
+    clean_planner = planner if planner in ("auto", "agy") else "auto"
     with _lock, _connect() as conn:
         conn.execute(
             """
             UPDATE schedules
-            SET enabled = ?, days = ?, hour = ?, minute = ?, auto_upload = ?, max_clips = ?
+            SET enabled = ?, days = ?, hour = ?, minute = ?, auto_upload = ?, max_clips = ?, planner = ?
             WHERE niche = ?
             """,
-            (1 if enabled else 0, days.strip().lower(), int(hour), int(minute), 1 if auto_upload else 0, int(max_clips), niche),
+            (
+                1 if enabled else 0,
+                days.strip().lower(),
+                int(hour),
+                int(minute),
+                1 if auto_upload else 0,
+                int(max_clips),
+                clean_planner,
+                niche,
+            ),
         )
         row = conn.execute("SELECT * FROM schedules WHERE niche = ?", (niche,)).fetchone()
         if not row:
@@ -329,6 +345,7 @@ def update_schedule(
         d = dict(row)
         d["enabled"] = bool(d["enabled"])
         d["auto_upload"] = bool(d["auto_upload"])
+        d["planner"] = d.get("planner") or "auto"
         return d
 
 

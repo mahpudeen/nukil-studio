@@ -306,6 +306,51 @@ def _download_slices(url: str, workdir: Path, clips: list[dict[str, Any]], log_c
     return sliced_info
 
 
+def get_transcript_pack(job: dict[str, Any]) -> dict[str, Any]:
+    workdir_str = str(job.get("workdir") or "")
+    if not workdir_str:
+        raise FileNotFoundError("Workdir job belum tersedia.")
+    workdir = Path(workdir_str)
+    cand_json = workdir / "transcript" / "candidates_transcript.json"
+    full_json = workdir / "transcript" / "source.json"
+    transcript_path = cand_json if cand_json.exists() else full_json
+    if not transcript_path.exists():
+        raise FileNotFoundError("Transkrip belum tersedia untuk job ini.")
+
+    info_path = workdir / "video_info.json"
+    video_info: dict[str, Any] = {}
+    if info_path.exists():
+        try:
+            raw = json.loads(info_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                video_info = {
+                    "id": raw.get("id"),
+                    "title": raw.get("title"),
+                    "channel": raw.get("channel") or raw.get("uploader"),
+                    "uploader_id": raw.get("uploader_id"),
+                    "duration": raw.get("duration"),
+                    "view_count": raw.get("view_count"),
+                    "webpage_url": raw.get("webpage_url"),
+                }
+        except json.JSONDecodeError:
+            pass
+
+    opts = job.get("options") or {}
+    return {
+        "job_id": job["id"],
+        "niche": job["niche"],
+        "status": job["status"],
+        "source_url": job["source_url"],
+        "video_title": job.get("video_title") or video_info.get("title") or "",
+        "creator_slug": job.get("creator_slug") or "",
+        "max_clips": int(opts.get("max_clips") or 2),
+        "cold_open": bool(opts.get("cold_open", True)),
+        "duration": video_info.get("duration") or 0,
+        "video_info": video_info,
+        "transcript_text": _format_segments(transcript_path),
+    }
+
+
 def _make_default_schedules(niche: str, count: int) -> list[str]:
     slots = ["11:00", "17:00", "20:00"] if niche == "podcast" else ["12:00", "18:00", "20:30"]
     wib = dt.timezone(dt.timedelta(hours=7))
@@ -483,11 +528,23 @@ def run_job_pipeline(job: dict[str, Any], log_cb: LogFn, progress_cb: ProgressFn
     if not transcript_path.exists():
         raise FileNotFoundError(f"Transkrip tidak ditemukan: {transcript_path}")
 
+    planner = str(opts.get("planner") or "auto")
+    plan_ready = bool(opts.get("plan_ready", False))
+    clips_json_path = workdir / "clips" / "clips.json"
+    if planner == "agy" and not plan_ready and not (clips_json_path.exists() and clips_json_path.stat().st_size > 0):
+        log_cb("Transkrip selesai. Menunggu kurasi momen dari AGY (Neon) — jalankan /nukil.", "info")
+        return {
+            "status": "awaiting_plan",
+            "step": "awaiting_plan",
+            "progress": 35,
+            "clips": [],
+            "tokens_used": 0,
+        }
+
     # Step 2: Pick best clips via SumoPod LLM (reuse cache if present)
     if is_cancelled(job_id):
         raise JobCancelled("Job dihentikan oleh pengguna.")
     progress_cb("select_clips", 38)
-    clips_json_path = workdir / "clips" / "clips.json"
     clips: list[dict[str, Any]] | None = None
     if clips_json_path.exists() and clips_json_path.stat().st_size > 0:
         try:

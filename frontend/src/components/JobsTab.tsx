@@ -72,6 +72,7 @@ interface Props {
 const STATUS_STYLE: Record<JobStatus, string> = {
   queued: "bg-slate-500/20 text-slate-300 border-slate-500/30",
   running: "bg-sky-500/20 text-sky-300 border-sky-500/40",
+  awaiting_plan: "bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/40",
   review: "bg-amber-500/20 text-amber-300 border-amber-500/40",
   uploading: "bg-indigo-500/20 text-indigo-300 border-indigo-500/40",
   done: "bg-emerald-500/20 text-emerald-300 border-emerald-500/40",
@@ -421,6 +422,15 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
                   }}
                 />
               </div>
+
+              {detail.status === "awaiting_plan" && (
+                <div className="mt-3 rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/10 px-3.5 py-2.5 text-xs text-fuchsia-200">
+                  <p className="font-bold">Transkrip siap di VPS — Menunggu kurasi AGY (Neon)</p>
+                  <p className="mt-0.5 text-[11px] text-fuchsia-200/85">
+                    Jalankan <code className="rounded bg-black/30 px-1.5 py-0.5 font-mono">/nukil</code> di AGY (Mac) untuk memilih momen terbaik, membuat headline anti-spoiler, dan otomatis lanjut render.
+                  </p>
+                </div>
+              )}
 
               {detail.error && (
                 <div className="mt-3 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">

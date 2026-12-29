@@ -33,6 +33,7 @@ export function AutopilotTab({ onJobCreated }: Props) {
       minute: s.minute,
       auto_upload: s.auto_upload,
       max_clips: s.max_clips,
+      planner: s.planner || "auto",
     });
     setMsg(`Jadwal Nukil ${s.niche === "podcast" ? "Podcast" : "Gaming"} tersimpan.`);
     await load();
@@ -140,6 +141,18 @@ export function AutopilotTab({ onJobCreated }: Props) {
                     <option value={1}>1</option>
                     <option value={2}>2</option>
                     <option value={3}>3</option>
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-2">
+                  <span>Mode Kurasi</span>
+                  <select
+                    value={s.planner || "auto"}
+                    onChange={(e) => patchLocal(idx, { planner: e.target.value as "auto" | "agy" })}
+                    className="rounded-lg border border-white/15 bg-[#121926] px-2.5 py-1 text-xs text-[#F8FAFC]"
+                  >
+                    <option value="auto">Auto LLM (Otomatis)</option>
+                    <option value="agy">Tunggu AGY (Neon)</option>
                   </select>
                 </label>
 

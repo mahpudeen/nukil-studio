@@ -1,6 +1,6 @@
 export type Niche = "podcast" | "gaming";
 
-export type JobStatus = "queued" | "running" | "review" | "uploading" | "done" | "failed" | "stopped";
+export type JobStatus = "queued" | "running" | "awaiting_plan" | "review" | "uploading" | "done" | "failed" | "stopped";
 
 export type PlatformTarget = "youtube" | "facebook" | "instagram" | "tiktok";
 
@@ -133,6 +133,7 @@ export interface ScheduleConfig {
   minute: number;
   auto_upload: boolean;
   max_clips: number;
+  planner?: "auto" | "agy";
   last_run_at: string;
 }
 

@@ -233,6 +233,7 @@ class CreateJobBody(BaseModel):
     auto_upload: bool = False
     max_clips: int = Field(default=2, ge=1, le=3)
     cold_open: bool = True
+    planner: str = Field(default="auto", pattern="^(auto|agy)$")
 
 
 class UpdateMetaBody(BaseModel):
@@ -254,6 +255,7 @@ class UpdateScheduleBody(BaseModel):
     minute: int = Field(ge=0, le=59)
     auto_upload: bool = False
     max_clips: int = Field(default=2, ge=1, le=3)
+    planner: str = Field(default="auto", pattern="^(auto|agy)$")
 
 
 class ExtractCookiesBody(BaseModel):
@@ -306,6 +308,19 @@ class ScheduleContentBody(BaseModel):
 
 class PublishContentBody(BaseModel):
     platforms: Optional[list[str]] = None
+
+
+class SubmitPlanBody(BaseModel):
+    clips: list[dict[str, Any]] = Field(min_length=1, max_length=5)
+    auto_save_content: bool = True
+    auto_upload: Optional[bool] = None
+
+
+class SaveInsightBody(BaseModel):
+    niche: str = Field(pattern="^(podcast|gaming)$")
+    insight: dict[str, Any]
+    model: str = "AGY (Neon)"
+    tokens_used: int = 0
 
 
 class TikTokPublishBody(BaseModel):
@@ -371,7 +386,12 @@ def api_create_job(body: CreateJobBody):
         niche=body.niche,
         source_url=body.source_url.strip(),
         auto_upload=body.auto_upload,
-        options={"max_clips": body.max_clips, "cold_open": body.cold_open, "trigger": "manual"},
+        options={
+            "max_clips": body.max_clips,
+            "cold_open": body.cold_open,
+            "trigger": "manual",
+            "planner": body.planner,
+        },
         video_title=body.video_title.strip(),
         creator_slug=body.creator_slug.strip(),
     )
@@ -1027,6 +1047,7 @@ def api_update_schedule(niche: str, body: UpdateScheduleBody):
         minute=body.minute,
         auto_upload=body.auto_upload,
         max_clips=body.max_clips,
+        planner=body.planner,
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Jadwal tidak ditemukan.")
@@ -1186,6 +1207,98 @@ def api_get_analytics(
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+@app.get("/api/jobs/{job_id}/transcript-pack")
+def api_get_transcript_pack(job_id: str):
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
+    try:
+        return pipeline.get_transcript_pack(job)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/jobs/{job_id}/plan")
+def api_submit_job_plan(job_id: str, body: SubmitPlanBody):
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
+    if job["status"] in ("running", "uploading"):
+        raise HTTPException(status_code=409, detail="Job sedang berjalan, tunggu atau Stop dulu.")
+    workdir_str = str(job.get("workdir") or "")
+    if not workdir_str:
+        raise HTTPException(status_code=400, detail="Workdir job belum siap. Jalankan transkrip terlebih dahulu.")
+
+    workdir = Path(workdir_str)
+    clips_dir = workdir / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    niche = job["niche"]
+    default_layout = "face" if niche == "podcast" else "split"
+    norm_clips: list[dict[str, Any]] = []
+    for idx, raw in enumerate(body.clips, 1):
+        try:
+            start = float(raw["start"])
+            end = float(raw["end"])
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(status_code=400, detail=f"Klip #{idx}: start dan end wajib angka valid.")
+        if end <= start:
+            raise HTTPException(status_code=400, detail=f"Klip #{idx}: end harus lebih besar dari start.")
+        cid = str(raw.get("id") or f"clip{idx:02d}")
+        hs = raw.get("hook_start")
+        he = raw.get("hook_end")
+        tags = raw.get("hashtags") or [f"#nukil{niche}"]
+        if isinstance(tags, str):
+            tags = [t.strip() for t in tags.split() if t.strip()]
+        norm_clips.append(
+            {
+                "id": cid,
+                "start": round(start, 2),
+                "end": round(end, 2),
+                "hook_start": float(hs) if hs is not None else None,
+                "hook_end": float(he) if he is not None else None,
+                "headline": str(raw.get("headline") or "").strip(),
+                "title_hook": str(raw.get("title_hook") or raw.get("headline") or "").strip()[:92],
+                "caption": str(raw.get("caption") or "").strip(),
+                "hashtags": list(tags),
+                "layout": str(raw.get("layout") or default_layout),
+                "platforms": list(raw.get("platforms") or ["tiktok", "youtube", "facebook", "instagram"]),
+                "reason": str(raw.get("reason") or "").strip(),
+                "schedule": str(raw.get("schedule") or "").strip(),
+            }
+        )
+
+    for pat in ("clip*_words.json", "clip*_edits.json", "clip*_raw.mp4"):
+        for fp in clips_dir.glob(pat):
+            try:
+                fp.unlink()
+            except OSError:
+                pass
+
+    (clips_dir / "clips.json").write_text(
+        json.dumps(norm_clips, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    opts = dict(job.get("options") or {})
+    opts["planner"] = "agy"
+    opts["plan_ready"] = True
+    opts["auto_save_content"] = bool(body.auto_save_content)
+    opts["max_clips"] = max(int(opts.get("max_clips") or 2), len(norm_clips))
+    updates: dict[str, Any] = {
+        "options": opts,
+        "status": "queued",
+        "step": "plan_received",
+        "progress": 40,
+        "error": "",
+    }
+    if body.auto_upload is not None:
+        updates["auto_upload"] = bool(body.auto_upload)
+    updated = db.update_job(job_id, **updates)
+    db.append_log(job_id, f"Plan dari AGY (Neon) diterima ({len(norm_clips)} klip) — masuk antrean auto-render.")
+    worker.notify()
+    return updated
+
+
 @app.post("/api/analytics/ai-insight")
 def api_analytics_ai_insight(
     niche: str = Query("podcast", pattern="^(podcast|gaming)$"),
@@ -1194,6 +1307,20 @@ def api_analytics_ai_insight(
         data = analytics.get_niche_analytics(niche=niche, force=False)
         insight, tokens, model = llm.analyze_account_performance(niche, data)
         saved = db.save_analytics_insight(niche=niche, insight=insight, model=model, tokens_used=tokens)
+        return {"ok": True, **saved}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/analytics/insight")
+def api_save_analytics_insight(body: SaveInsightBody):
+    try:
+        saved = db.save_analytics_insight(
+            niche=body.niche,
+            insight=body.insight,
+            model=body.model,
+            tokens_used=body.tokens_used,
+        )
         return {"ok": True, **saved}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))

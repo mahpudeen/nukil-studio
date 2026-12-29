@@ -64,6 +64,7 @@ export const api = {
     auto_upload: boolean;
     max_clips: number;
     cold_open: boolean;
+    planner?: "auto" | "agy";
   }) =>
     req<Job>("/api/jobs", {
       method: "POST",

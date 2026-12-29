@@ -13,6 +13,7 @@ export function GenerateTab({ onJobCreated }: Props) {
   const [maxClips, setMaxClips] = useState(2);
   const [coldOpen, setColdOpen] = useState(true);
   const [autoUpload, setAutoUpload] = useState(false);
+  const [planner, setPlanner] = useState<"auto" | "agy">("auto");
   const [submitting, setSubmitting] = useState(false);
 
   const [days, setDays] = useState(2);
@@ -32,6 +33,7 @@ export function GenerateTab({ onJobCreated }: Props) {
         max_clips: maxClips,
         cold_open: coldOpen,
         auto_upload: autoUpload,
+        planner,
       });
       setUrl("");
       onJobCreated(job);
@@ -67,6 +69,7 @@ export function GenerateTab({ onJobCreated }: Props) {
         max_clips: maxClips,
         cold_open: coldOpen,
         auto_upload: autoUpload,
+        planner,
       });
       onJobCreated(job);
     } catch (err) {
@@ -157,6 +160,18 @@ export function GenerateTab({ onJobCreated }: Props) {
               <option value={1}>1</option>
               <option value={2}>2</option>
               <option value={3}>3</option>
+            </select>
+          </label>
+
+          <label className="flex items-center gap-2">
+            <span>Kurasi Momen</span>
+            <select
+              value={planner}
+              onChange={(e) => setPlanner(e.target.value as "auto" | "agy")}
+              className="rounded-lg border border-white/15 bg-[#121926] px-2.5 py-1 text-xs text-[#F8FAFC]"
+            >
+              <option value="auto">Auto LLM (NBytes / KoboiLLM)</option>
+              <option value="agy">Kurasi AGY (Neon)</option>
             </select>
           </label>
 

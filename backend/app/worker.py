@@ -104,16 +104,37 @@ class PipelineWorker:
             progress_cb("starting", 2)
             log_cb(f"Mulai memproses job {job_id} ({job['niche']})")
             res = pipeline.run_job_pipeline(job, log_cb, progress_cb)
+            res_status = str(res["status"])
+            res_step = str(res.get("step") or ("awaiting_plan" if res_status == "awaiting_plan" else "complete"))
+            res_progress = int(
+                res.get("progress")
+                if res.get("progress") is not None
+                else (35 if res_status == "awaiting_plan" else 100)
+            )
             updated = db.update_job(
                 job_id,
-                status=res["status"],
-                step="complete",
-                progress=100,
+                status=res_status,
+                step=res_step,
+                progress=res_progress,
                 clips=res["clips"],
                 tokens_used=res["tokens_used"],
                 error="",
             )
-            log_cb(f"Job selesai dengan status={res['status']} ({res['tokens_used']} token).")
+            log_cb(f"Job selesai dengan status={res_status} ({res['tokens_used']} token).")
+            if (
+                res_status in ("review", "done")
+                and updated
+                and bool((updated.get("options") or {}).get("auto_save_content"))
+            ):
+                saved_cnt = 0
+                for clip in res.get("clips") or []:
+                    try:
+                        db.upsert_content_from_clip(updated, clip)
+                        saved_cnt += 1
+                    except Exception:
+                        pass
+                if saved_cnt:
+                    log_cb(f"{saved_cnt} klip otomatis disimpan ke tab Content.", "info")
             if updated:
                 self.broker.publish(job_id, "status", updated)
         except pipeline.JobCancelled:

@@ -32,7 +32,12 @@ def run_autopilot_niche(niche: str) -> dict[str, Any]:
         niche=niche,
         source_url=candidate["url"],
         auto_upload=bool(sched.get("auto_upload")),
-        options={"max_clips": int(sched.get("max_clips") or 2), "cold_open": True, "trigger": "autopilot"},
+        options={
+            "max_clips": int(sched.get("max_clips") or 2),
+            "cold_open": True,
+            "trigger": "autopilot",
+            "planner": str(sched.get("planner") or "auto"),
+        },
         video_title=candidate.get("title", ""),
         creator_slug=candidate.get("creator_slug", ""),
     )
