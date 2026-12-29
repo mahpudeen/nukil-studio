@@ -437,9 +437,9 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
         ) : (
           <>
             <div className="rounded-3xl border border-white/10 bg-[#182235] p-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <h3 className="text-lg font-extrabold text-[#F8FAFC]">
+              <div className="flex flex-col gap-3">
+                <div className="min-w-0">
+                  <h3 className="break-words text-lg font-extrabold leading-snug text-[#F8FAFC]">
                     {detail.video_title || detail.source_url}
                   </h3>
                   <p className="mt-1 truncate text-xs text-[#94A3B8]">{detail.source_url}</p>
