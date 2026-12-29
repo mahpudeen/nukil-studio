@@ -296,6 +296,8 @@ class SaveContentFromJobBody(BaseModel):
 
 class UpdateContentBody(BaseModel):
     title_hook: Optional[str] = None
+    alt_title_hook: Optional[str] = None
+    pinned_comment: Optional[str] = None
     headline: Optional[str] = None
     caption: Optional[str] = None
     hashtags: Optional[list[str]] = None
@@ -305,10 +307,12 @@ class UpdateContentBody(BaseModel):
 class ScheduleContentBody(BaseModel):
     scheduled_at: str = Field(min_length=10)
     platforms: list[str] = Field(default_factory=lambda: ["youtube", "facebook"])
+    force: bool = False
 
 
 class PublishContentBody(BaseModel):
     platforms: Optional[list[str]] = None
+    force: bool = False
 
 
 class MarkPublishedBody(BaseModel):
@@ -360,6 +364,7 @@ def api_health():
         "llm_backup_configured": bool(settings.llm_backup_api_key),
         "llm_backup_base_url": settings.llm_backup_base_url,
         "llm_backup_model": settings.llm_backup_model,
+        "telegram_configured": bool(settings.telegram_bot_token and settings.telegram_chat_id),
         "cookies_present": cookies_exists,
         "cookies_size_bytes": cookies_size,
         **_system_stats(),
@@ -810,6 +815,89 @@ def _content_parent_job(content: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _next_safe_slot_wib(
+    niche: str,
+    target_platforms: list[str],
+    after_dt: dt.datetime,
+    exclude_id: str = "",
+) -> str:
+    target_set = set(target_platforms)
+    busy: list[dt.datetime] = []
+    for c in db.list_contents(niche=niche, limit=500):
+        if c["id"] == exclude_id or c["status"] not in ("scheduled", "published"):
+            continue
+        cp = set(c.get("platforms") or [])
+        if not (cp & target_set):
+            continue
+        raw_t = c.get("scheduled_at") if c["status"] == "scheduled" else c.get("published_at")
+        if not raw_t:
+            continue
+        try:
+            busy.append(scheduler.parse_scheduled_wib(str(raw_t)))
+        except ValueError:
+            continue
+
+    base = after_dt.astimezone(scheduler.WIB)
+    for d in range(14):
+        day = (base + dt.timedelta(days=d)).date()
+        for hh, mm in ((12, 0), (19, 0)):
+            cand = dt.datetime(day.year, day.month, day.day, hh, mm, tzinfo=scheduler.WIB)
+            if cand <= base + dt.timedelta(minutes=5):
+                continue
+            if all(abs((cand - bt).total_seconds()) >= 6 * 3600 for bt in busy):
+                return cand.strftime("%Y-%m-%dT%H:%M")
+    return (base + dt.timedelta(hours=7)).strftime("%Y-%m-%dT%H:%M")
+
+
+def _check_publish_guards(
+    content: dict[str, Any],
+    target_platforms: list[str],
+    target_dt: dt.datetime,
+) -> dict[str, Any]:
+    reasons: list[str] = []
+    target_set = set(target_platforms)
+    niche = str(content["niche"])
+    pr = content.get("publish_results") or {}
+    already_sent = [p.upper() for p in target_platforms if isinstance(pr.get(p), dict) and pr[p].get("ok")]
+    if already_sent:
+        reasons.append(f"Konten ini sudah pernah ter-upload ke {', '.join(already_sent)}.")
+
+    my_title = re.sub(r"[^a-z0-9]+", " ", str(content.get("title_hook") or "").lower()).strip()
+    for c in db.list_contents(niche=niche, limit=500):
+        if c["id"] == content["id"] or c["status"] not in ("scheduled", "published"):
+            continue
+        overlap = sorted(target_set & set(c.get("platforms") or []))
+        if not overlap:
+            continue
+        other_title = re.sub(r"[^a-z0-9]+", " ", str(c.get("title_hook") or "").lower()).strip()
+        if my_title and my_title == other_title:
+            reasons.append(
+                f"Judul sama dengan konten '{c.get('title_hook')}' ({c['status']}) di {', '.join(p.upper() for p in overlap)}."
+            )
+        raw_t = c.get("scheduled_at") if c["status"] == "scheduled" else c.get("published_at")
+        if not raw_t:
+            continue
+        try:
+            other_dt = scheduler.parse_scheduled_wib(str(raw_t))
+        except ValueError:
+            continue
+        diff_sec = abs((target_dt - other_dt).total_seconds())
+        if diff_sec < 6 * 3600:
+            diff_h = round(diff_sec / 3600, 1)
+            reasons.append(
+                f"Jarak hanya {diff_h} jam dari '{c.get('title_hook') or c['clip_id']}' "
+                f"({other_dt.strftime('%d %b %H:%M WIB')}, {', '.join(p.upper() for p in overlap)}) — rekomendasi min 6 jam."
+            )
+
+    if reasons:
+        return {
+            "blocked": True,
+            "reasons": reasons[:4],
+            "suggested_slot": _next_safe_slot_wib(niche, target_platforms, max(target_dt, dt.datetime.now(scheduler.WIB)), content["id"]),
+        }
+    return {"blocked": False, "reasons": [], "suggested_slot": ""}
+
+
 @app.patch("/api/contents/{content_id}")
 def api_update_content(content_id: str, body: UpdateContentBody):
     content = db.get_content(content_id)
@@ -820,6 +908,10 @@ def api_update_content(content_id: str, body: UpdateContentBody):
     if body.title_hook is not None:
         fields["title_hook"] = body.title_hook.strip()
         clip_copy["title_hook"] = fields["title_hook"]
+    if body.alt_title_hook is not None:
+        clip_copy["alt_title_hook"] = body.alt_title_hook.strip()[:92]
+    if body.pinned_comment is not None:
+        clip_copy["pinned_comment"] = body.pinned_comment.strip()
     if body.headline is not None:
         fields["headline"] = body.headline.strip()
         clip_copy["headline"] = fields["headline"]
@@ -860,6 +952,20 @@ def api_schedule_content(content_id: str, body: ScheduleContentBody):
     if run_dt <= now_wib + dt.timedelta(minutes=1):
         raise HTTPException(status_code=400, detail="Waktu jadwal minimal 1 menit dari sekarang (WIB).")
 
+    if not body.force:
+        guard = _check_publish_guards(content, platforms, run_dt)
+        if guard["blocked"]:
+            raise HTTPException(
+                status_code=409,
+                detail=json.dumps(
+                    {
+                        "code": "publish_guard",
+                        "reasons": guard["reasons"],
+                        "suggested_slot": guard["suggested_slot"],
+                    }
+                ),
+            )
+
     updated = db.update_content(
         content_id,
         status="scheduled",
@@ -894,6 +1000,20 @@ def api_publish_content_now(content_id: str, body: PublishContentBody = PublishC
     target_platforms = [p for p in (raw_platforms or ["youtube", "facebook"]) if p in ("youtube", "facebook", "instagram", "tiktok")]
     if not target_platforms:
         raise HTTPException(status_code=400, detail="Pilih minimal 1 platform (youtube/facebook/instagram/tiktok).")
+
+    if not body.force:
+        guard = _check_publish_guards(content, target_platforms, dt.datetime.now(scheduler.WIB))
+        if guard["blocked"]:
+            raise HTTPException(
+                status_code=409,
+                detail=json.dumps(
+                    {
+                        "code": "publish_guard",
+                        "reasons": guard["reasons"],
+                        "suggested_slot": guard["suggested_slot"],
+                    }
+                ),
+            )
 
     db.update_content(content_id, status="publishing", platforms=target_platforms, error="")
     scheduler.sync_content_schedules()
@@ -1047,6 +1167,29 @@ def _extract_post_id_from_url(platform: str, url: str) -> str:
         if m:
             return m.group(1)
     return ""
+
+
+@app.post("/api/contents/{content_id}/generate-hooks")
+def api_generate_content_hooks(content_id: str):
+    content = db.get_content(content_id)
+    if not content:
+        raise HTTPException(status_code=404, detail="Content tidak ditemukan.")
+    try:
+        hooks, tokens, model = llm.generate_ab_hooks(
+            niche=content["niche"],
+            title_hook=str(content.get("title_hook") or ""),
+            headline=str(content.get("headline") or ""),
+            caption=str(content.get("caption") or ""),
+        )
+        clip_copy = dict(content.get("clip") or {})
+        clip_copy["alt_title_hook"] = hooks["alt_title_hook"]
+        clip_copy["pinned_comment"] = hooks["pinned_comment"]
+        updated = db.update_content(content_id, clip=clip_copy)
+        if updated:
+            _sync_content_to_job_meta(updated)
+        return {"ok": True, "content": updated, "model": model, "tokens": tokens}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @app.post("/api/contents/{content_id}/mark-published")
@@ -1273,6 +1416,11 @@ def api_test_llm():
     return llm.test_connection()
 
 
+@app.post("/api/settings/test-telegram")
+def api_test_telegram():
+    return pipeline.send_telegram_test()
+
+
 @app.get("/api/settings/social-status")
 def api_social_status():
     return tiktok.get_social_status()
@@ -1342,6 +1490,8 @@ def api_submit_job_plan(job_id: str, body: SubmitPlanBody):
                 "hook_end": float(he) if he is not None else None,
                 "headline": str(raw.get("headline") or "").strip(),
                 "title_hook": str(raw.get("title_hook") or raw.get("headline") or "").strip()[:92],
+                "alt_title_hook": str(raw.get("alt_title_hook") or "").strip()[:92],
+                "pinned_comment": str(raw.get("pinned_comment") or "").strip(),
                 "caption": str(raw.get("caption") or "").strip(),
                 "hashtags": list(tags),
                 "layout": str(raw.get("layout") or default_layout),

@@ -154,6 +154,8 @@ export const api = {
       }[];
     }>("/api/settings/test-llm", { method: "POST" }),
 
+  testTelegram: () => req<{ ok: boolean; error?: string }>("/api/settings/test-telegram", { method: "POST" }),
+
   listCreators: (niche: Niche) =>
     req<{ niche: Niche; path: string; items: CreatorItem[] }>(`/api/creators?niche=${niche}`),
 
@@ -209,6 +211,8 @@ export const api = {
     contentId: string,
     body: Partial<{
       title_hook: string;
+      alt_title_hook: string;
+      pinned_comment: string;
       headline: string;
       caption: string;
       hashtags: string[];
@@ -221,21 +225,27 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  scheduleContent: (contentId: string, scheduledAt: string, platforms: PlatformTarget[]) =>
+  generateContentHooks: (contentId: string) =>
+    req<{ ok: boolean; content: ContentItem; model: string; tokens: number }>(
+      `/api/contents/${contentId}/generate-hooks`,
+      { method: "POST" }
+    ),
+
+  scheduleContent: (contentId: string, scheduledAt: string, platforms: PlatformTarget[], force = false) =>
     req<ContentItem>(`/api/contents/${contentId}/schedule`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scheduled_at: scheduledAt, platforms }),
+      body: JSON.stringify({ scheduled_at: scheduledAt, platforms, force }),
     }),
 
   unscheduleContent: (contentId: string) =>
     req<ContentItem>(`/api/contents/${contentId}/unschedule`, { method: "POST" }),
 
-  publishContentNow: (contentId: string, platforms?: PlatformTarget[]) =>
+  publishContentNow: (contentId: string, platforms?: PlatformTarget[], force = false) =>
     req<{ started: boolean; content_id: string; platforms: string[] }>(`/api/contents/${contentId}/publish`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(platforms ? { platforms } : {}),
+      body: JSON.stringify({ ...(platforms ? { platforms } : {}), force }),
     }),
 
   markContentManualPublished: (

@@ -63,6 +63,8 @@ export interface ClipMeta {
   creator_name?: string;
   platforms?: string[];
   title_hook: string;
+  alt_title_hook?: string;
+  pinned_comment?: string;
   caption: string;
   hashtags: string[];
   headline?: string;
@@ -167,6 +169,7 @@ export interface HealthInfo {
   llm_backup_configured?: boolean;
   llm_backup_base_url?: string;
   llm_backup_model?: string;
+  telegram_configured?: boolean;
   cookies_present: boolean;
   cookies_size_bytes: number;
   disk_free_gb: number;
@@ -324,6 +327,18 @@ export interface AnalyticsInsightRecord {
   created_at: string;
 }
 
+export interface AnalyticsRepurposeItem {
+  source_platform: "youtube" | "facebook" | "instagram";
+  missing_platforms: ("youtube" | "facebook" | "instagram")[];
+  title: string;
+  views: number;
+  likes: number;
+  duration_sec: number | null;
+  url: string;
+  thumbnail_url: string;
+  content_id: string;
+}
+
 export interface AnalyticsResponse {
   niche: Niche;
   fetched_at: string;
@@ -348,5 +363,6 @@ export interface AnalyticsResponse {
       avg_likes: number;
     }
   >;
+  repurpose_opportunities?: AnalyticsRepurposeItem[];
   last_insight: AnalyticsInsightRecord | null;
 }

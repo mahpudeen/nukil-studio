@@ -220,10 +220,12 @@ Aturan Retention v2 (WAJIB):
 1. Durasi ideal 20-38 detik (maks 55 detik hanya jika tensi cerita terus naik tanpa jeda kosong).
 2. Mulai tepat di kalimat pemicu konflik/emosi/punchline — potong sapaan & intro kosong.
 3. "headline" (muncul 2.6s awal, huruf besar, maks 38 karakter) WAJIB ANTI-SPOILER (memicu penasaran/emosi, JANGAN bocorkan jawaban/ending).
-4. "title_hook" (<= 88 karakter) punchy untuk judul YT Shorts.
-5. "caption" singkat relatable dan WAJIB diakhiri 1 pertanyaan pendek pemicu debat/komentar penonton. JANGAN tulis baris Sc: atau @handle (akan ditambahkan otomatis).
-6. "hashtags": 4-5 tag relevan huruf kecil termasuk "{brand_tag}". JANGAN masukkan #fyp, #shorts, #reels.
-7. {"Opsional isi hook_start & hook_end (durasi 1.5-2.2 detik di DALAM rentang start..end) untuk cold-open teaser bila puncak reaksi ada di tengah/akhir; jika tidak perlu isi null." if use_cold_open else "Set hook_start: null dan hook_end: null."}
+4. "title_hook" (<= 88 karakter) punchy untuk judul YT Shorts (anti-spoiler).
+5. "alt_title_hook" (<= 88 karakter) alternatif judul B anti-spoiler dengan angle berbeda untuk A/B testing.
+6. "pinned_comment": 1 kalimat komentar pertama pemicu debat/pilihan A vs B untuk di-pin.
+7. "caption" singkat relatable dan WAJIB diakhiri 1 pertanyaan pendek pemicu debat/komentar penonton. JANGAN tulis baris Sc: atau @handle (akan ditambahkan otomatis).
+8. "hashtags": 4-5 tag relevan huruf kecil termasuk "{brand_tag}". JANGAN masukkan #fyp, #shorts, #reels.
+9. {"Opsional isi hook_start & hook_end (durasi 1.5-2.2 detik di DALAM rentang start..end) untuk cold-open teaser bila puncak reaksi ada di tengah/akhir; jika tidak perlu isi null." if use_cold_open else "Set hook_start: null dan hook_end: null."}
 
 Format output JSON array:
 [
@@ -235,6 +237,8 @@ Format output JSON array:
     "hook_end": null,
     "headline": "TERNYATA INI ALASANNYA?!",
     "title_hook": "Judul singkat memancing rasa penasaran",
+    "alt_title_hook": "Judul alternatif B dengan sudut konflik berbeda",
+    "pinned_comment": "Kalian tim A atau tim B? Tulis alasan singkat!",
     "caption": "Kalimat hook singkat. Menurut kalian gimana?",
     "hashtags": ["{brand_tag}", "#topik1", "#topik2", "#topik3"],
     "layout": "{layout_default}",
@@ -250,6 +254,44 @@ Transkrip kandidat (dengan timestamp detik absolut):
     if not isinstance(parsed, list) or not parsed:
         raise RuntimeError("Output LLM bukan array klip valid.")
     return parsed[:max_clips], tokens, model
+
+
+def generate_ab_hooks(
+    niche: str,
+    title_hook: str,
+    headline: str,
+    caption: str,
+) -> tuple[dict[str, str], int, str]:
+    brand = "Nukil Podcast" if niche == "podcast" else "Nukil Gaming"
+    system_prompt = (
+        f"Kamu adalah editor retention short-form Indonesia untuk {brand}. "
+        "Buat 1 alternatif judul B anti-spoiler dan 1 komentar pin A vs B pemicu debat. "
+        "Balas HANYA JSON valid."
+    )
+    user_prompt = f"""
+Niche: {brand}
+Judul Utama (A): {title_hook}
+Headline: {headline}
+Caption: {caption}
+
+Aturan:
+- "alt_title_hook": <= 85 karakter, angle berbeda dari Judul A, wajib ANTI-SPOILER (jangan bocorkan jawaban).
+- "pinned_comment": 1 kalimat santai pemicu komentar dengan pilihan A vs B atau pertanyaan opini yang gampang dijawab.
+
+Balas HANYA JSON:
+{{"alt_title_hook": "...", "pinned_comment": "..."}}
+""".strip()
+    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=600, temperature=0.5)
+    if not isinstance(parsed, dict):
+        raise RuntimeError("Output generator A/B hook tidak valid.")
+    return (
+        {
+            "alt_title_hook": str(parsed.get("alt_title_hook") or "").strip()[:92],
+            "pinned_comment": str(parsed.get("pinned_comment") or "").strip(),
+        },
+        tokens,
+        model,
+    )
 
 
 def proofread_words(niche: str, words_dump_text: str) -> tuple[dict[str, str], int, str]:

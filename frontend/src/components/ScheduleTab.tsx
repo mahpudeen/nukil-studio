@@ -98,14 +98,26 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
     }
   }
 
-  async function handlePublishNow(item: ContentItem) {
+  async function handlePublishNow(item: ContentItem, force = false) {
     setNotice("");
     try {
-      await api.publishContentNow(item.id, item.platforms);
+      await api.publishContentNow(item.id, item.platforms, force);
       setNotice(`Publish ${item.title_hook || item.clip_id} dimulai sekarang.`);
       onRefresh();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Gagal publish");
+      const msg = err instanceof Error ? err.message : "Gagal publish";
+      if (msg.startsWith("{")) {
+        try {
+          const obj = JSON.parse(msg);
+          if (obj?.code === "publish_guard" && Array.isArray(obj.reasons)) {
+            setNotice(`Guard: ${obj.reasons.join(" · ")} (buka di Content untuk Force / Slot Aman).`);
+            return;
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      setNotice(msg);
     }
   }
 

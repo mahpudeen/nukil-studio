@@ -578,6 +578,111 @@ def _attach_publish_methods(niche: str, videos: list[dict[str, Any]]) -> dict[st
     return buckets
 
 
+_REPURPOSE_STOPWORDS = {
+    "yang", "dan", "ini", "itu", "bikin", "banget", "kalau", "kalo", "buat", "dari",
+    "untuk", "pada", "dengan", "tapi", "cuma", "bisa", "lagi", "pas", "jadi", "sama",
+    "ada", "gak", "nggak", "tidak", "udah", "sudah", "aja", "saja", "lebih", "paling",
+    "malah", "tetap", "apa", "siapa", "kenapa", "gimana", "kata", "soal", "saat",
+    "shorts", "reels", "youtube", "tiktok", "instagram", "facebook", "nukilpodcast",
+    "nukilgaming", "viral", "fyp",
+}
+
+
+def _sig_tokens(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9]{4,}", (text or "").lower())
+    return {w for w in words if w not in _REPURPOSE_STOPWORDS}
+
+
+def _has_cross_match(video: dict[str, Any], candidates: list[dict[str, Any]]) -> bool:
+    v_toks = _sig_tokens(f"{video.get('title', '')} {video.get('caption', '')}")
+    v_dur = _safe_int(video.get("duration_sec"))
+    for c in candidates:
+        c_toks = _sig_tokens(f"{c.get('title', '')} {c.get('caption', '')}")
+        if not v_toks or not c_toks:
+            continue
+        inter = v_toks & c_toks
+        union = v_toks | c_toks
+        if len(inter) >= 3 or (union and len(inter) / len(union) >= 0.25):
+            return True
+        c_dur = _safe_int(c.get("duration_sec"))
+        if v_dur > 0 and c_dur > 0 and abs(v_dur - c_dur) <= 3 and len(inter) >= 2:
+            return True
+    return False
+
+
+def _find_repurpose_opportunities(niche: str, platforms: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    yt_p = platforms.get("youtube") or {}
+    fb_p = platforms.get("facebook") or {}
+    ig_p = platforms.get("instagram") or {}
+    yt_ok = bool(yt_p.get("connected") and not yt_p.get("error"))
+    fb_ok = bool(fb_p.get("connected") and not fb_p.get("error"))
+    ig_ok = bool(ig_p.get("connected") and not ig_p.get("error"))
+    yt_vids = yt_p.get("videos") or []
+    fb_vids = fb_p.get("videos") or []
+    ig_vids = ig_p.get("videos") or []
+    contents = db.list_contents(niche=niche, limit=500)
+
+    def _match_content_id(video: dict[str, Any]) -> str:
+        vt = _sig_tokens(f"{video.get('title', '')} {video.get('caption', '')}")
+        for c in contents:
+            ct = _sig_tokens(f"{c.get('title_hook', '')} {c.get('caption', '')}")
+            if vt and ct and len(vt & ct) >= 3:
+                return str(c.get("id") or "")
+        return ""
+
+    out: list[dict[str, Any]] = []
+    # FB winners missing on YT/IG
+    if fb_ok:
+        for v in sorted(fb_vids, key=lambda x: _safe_int(x.get("views")), reverse=True):
+            views = _safe_int(v.get("views"))
+            if views < 300:
+                break
+            missing: list[str] = []
+            if yt_ok and not _has_cross_match(v, yt_vids):
+                missing.append("youtube")
+            if ig_ok and not _has_cross_match(v, ig_vids):
+                missing.append("instagram")
+            if missing:
+                out.append({
+                    "source_platform": "facebook",
+                    "missing_platforms": missing,
+                    "title": v.get("title") or "",
+                    "views": views,
+                    "likes": _safe_int(v.get("likes")),
+                    "duration_sec": v.get("duration_sec"),
+                    "url": v.get("url") or "",
+                    "thumbnail_url": v.get("thumbnail_url") or "",
+                    "content_id": _match_content_id(v),
+                })
+
+    # YT winners missing on FB/IG
+    if yt_ok:
+        for v in sorted(yt_vids, key=lambda x: _safe_int(x.get("views")), reverse=True):
+            views = _safe_int(v.get("views"))
+            if views < 1000:
+                break
+            missing = []
+            if fb_ok and not _has_cross_match(v, fb_vids):
+                missing.append("facebook")
+            if ig_ok and not _has_cross_match(v, ig_vids):
+                missing.append("instagram")
+            if missing:
+                out.append({
+                    "source_platform": "youtube",
+                    "missing_platforms": missing,
+                    "title": v.get("title") or "",
+                    "views": views,
+                    "likes": _safe_int(v.get("likes")),
+                    "duration_sec": v.get("duration_sec"),
+                    "url": v.get("url") or "",
+                    "thumbnail_url": v.get("thumbnail_url") or "",
+                    "content_id": _match_content_id(v),
+                })
+
+    out.sort(key=lambda x: _safe_int(x.get("views")), reverse=True)
+    return out[:6]
+
+
 def _apply_deltas(niche: str, today: str, platforms: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     snapshots = db.list_analytics_snapshots(niche, limit_days=30)
     prev_by_plat: dict[str, dict[str, Any]] = {}
@@ -641,6 +746,7 @@ def get_niche_analytics(niche: str, force: bool = False) -> dict[str, Any]:
         all_videos.extend(platforms[pname].get("videos") or [])
     all_videos.sort(key=lambda v: str(v.get("published_at") or ""), reverse=True)
     method_comparison = _attach_publish_methods(niche, all_videos)
+    repurpose_opportunities = _find_repurpose_opportunities(niche, platforms)
 
     summary = {
         "total_followers": sum(
@@ -662,6 +768,7 @@ def get_niche_analytics(niche: str, force: bool = False) -> dict[str, Any]:
         "videos": all_videos,
         "snapshots": snapshots,
         "method_comparison": method_comparison,
+        "repurpose_opportunities": repurpose_opportunities,
         "last_insight": db.get_analytics_insight(niche),
     }
     with _cache_lock:

@@ -113,6 +113,9 @@ export function ContentTab({
   const [logs, setLogs] = useState<JobLog[]>([]);
 
   const [titleHook, setTitleHook] = useState("");
+  const [altTitleHook, setAltTitleHook] = useState("");
+  const [pinnedComment, setPinnedComment] = useState("");
+  const [hooksBusy, setHooksBusy] = useState(false);
   const [caption, setCaption] = useState("");
   const [hashtagsText, setHashtagsText] = useState("");
   const [platforms, setPlatforms] = useState<PlatformTarget[]>(["youtube", "facebook"]);
@@ -123,7 +126,12 @@ export function ContentTab({
 
   const [busyMsg, setBusyMsg] = useState("");
   const [saving, setSaving] = useState(false);
-  const [copied, setCopied] = useState<"" | "youtube" | "facebook" | "instagram" | "tiktok">("");
+  const [copied, setCopied] = useState<"" | "youtube" | "facebook" | "instagram" | "tiktok" | "pin">("");
+  const [guardWarning, setGuardWarning] = useState<{
+    action: "schedule" | "publish";
+    reasons: string[];
+    suggested_slot: string;
+  } | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualUrls, setManualUrls] = useState<Record<string, string>>({});
   const [manualCleanup, setManualCleanup] = useState(true);
@@ -163,7 +171,10 @@ export function ContentTab({
         setDetail(item);
         setLogs(item.logs || []);
         setTitleHook(item.title_hook || "");
+        setAltTitleHook(item.clip?.alt_title_hook || "");
+        setPinnedComment(item.clip?.pinned_comment || "");
         setCaption(item.caption || "");
+        setGuardWarning(null);
         setHashtagsText((item.hashtags || []).join(" "));
         setPlatforms(item.platforms?.length ? item.platforms : ["youtube", "facebook"]);
         setScheduleInput(defaultScheduleInput(item.scheduled_at));
@@ -262,6 +273,8 @@ export function ContentTab({
     try {
       const updated = await api.updateContent(detail.id, {
         title_hook: titleHook,
+        alt_title_hook: altTitleHook,
+        pinned_comment: pinnedComment,
         caption,
         hashtags: hashtagsText.split(/\s+/).filter(Boolean),
         headline: clipDraft?.headline ?? detail.headline,
@@ -277,29 +290,75 @@ export function ContentTab({
     }
   }
 
-  async function handlePublishNow() {
+  async function handleGenerateHooks() {
     if (!detail) return;
+    setHooksBusy(true);
     setBusyMsg("");
     try {
-      await api.publishContentNow(detail.id, platforms);
+      const res = await api.generateContentHooks(detail.id);
+      const upd = res.content;
+      setDetail((prev) => ({ ...(prev || upd), ...upd }));
+      setAltTitleHook(upd.clip?.alt_title_hook || "");
+      setPinnedComment(upd.clip?.pinned_comment || "");
+      setBusyMsg(`A/B Hook & Pin Comment dibuat via ${res.model} (${res.tokens} token).`);
+      onRefresh();
+    } catch (err) {
+      setBusyMsg(err instanceof Error ? err.message : "Gagal membuat A/B hook");
+    } finally {
+      setHooksBusy(false);
+    }
+  }
+
+  function _tryParseGuard(err: unknown): { reasons: string[]; suggested_slot: string } | null {
+    const msg = err instanceof Error ? err.message : "";
+    if (!msg.startsWith("{")) return null;
+    try {
+      const obj = JSON.parse(msg);
+      if (obj?.code === "publish_guard" && Array.isArray(obj.reasons)) {
+        return { reasons: obj.reasons, suggested_slot: String(obj.suggested_slot || "") };
+      }
+    } catch {
+      /* ignore */
+    }
+    return null;
+  }
+
+  async function handlePublishNow(force = false) {
+    if (!detail) return;
+    setBusyMsg("");
+    setGuardWarning(null);
+    try {
+      await api.publishContentNow(detail.id, platforms, force);
       setDetail((prev) => (prev ? { ...prev, status: "publishing", platforms } : prev));
       setBusyMsg(`Publish sekarang dimulai ke ${platforms.map((p) => p.toUpperCase()).join(" & ")}...`);
       onRefresh();
     } catch (err) {
-      setBusyMsg(err instanceof Error ? err.message : "Gagal publish");
+      const g = _tryParseGuard(err);
+      if (g) {
+        setGuardWarning({ action: "publish", ...g });
+      } else {
+        setBusyMsg(err instanceof Error ? err.message : "Gagal publish");
+      }
     }
   }
 
-  async function handleSchedule() {
+  async function handleSchedule(force = false, overrideSlot?: string) {
     if (!detail) return;
+    const slot = overrideSlot || scheduleInput;
     setBusyMsg("");
+    setGuardWarning(null);
     try {
-      const updated = await api.scheduleContent(detail.id, scheduleInput, platforms);
+      const updated = await api.scheduleContent(detail.id, slot, platforms, force);
       setDetail((prev) => ({ ...(prev || updated), ...updated }));
       setBusyMsg(`Terjadwal pada ${formatWibShort(updated.scheduled_at)}.`);
       onRefresh();
     } catch (err) {
-      setBusyMsg(err instanceof Error ? err.message : "Gagal menjadwalkan content");
+      const g = _tryParseGuard(err);
+      if (g) {
+        setGuardWarning({ action: "schedule", ...g });
+      } else {
+        setBusyMsg(err instanceof Error ? err.message : "Gagal menjadwalkan content");
+      }
     }
   }
 
@@ -705,7 +764,7 @@ export function ContentTab({
 
                       <button
                         type="button"
-                        onClick={handleSchedule}
+                        onClick={() => handleSchedule(false)}
                         disabled={isPublishing || isJobBusy}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-[#08E8F8] px-4 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-[#47F0FF] disabled:opacity-50"
                       >
@@ -715,7 +774,7 @@ export function ContentTab({
 
                       <button
                         type="button"
-                        onClick={handlePublishNow}
+                        onClick={() => handlePublishNow(false)}
                         disabled={isPublishing || isJobBusy}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF8A00] px-4 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-[#FFA033] disabled:opacity-50"
                       >
@@ -759,6 +818,42 @@ export function ContentTab({
                         </button>
                       )}
                     </div>
+
+                    {guardWarning && (
+                      <div className="space-y-2 rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+                        <p className="font-bold">Peringatan Guard Anti-Duplikat / Jarak Upload</p>
+                        <ul className="list-disc space-y-0.5 pl-4 text-[11px]">
+                          {guardWarning.reasons.map((r, i) => (
+                            <li key={i}>{r}</li>
+                          ))}
+                        </ul>
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {guardWarning.suggested_slot && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setScheduleInput(guardWarning.suggested_slot);
+                                handleSchedule(false, guardWarning.suggested_slot);
+                              }}
+                              className="rounded-lg bg-[#08E8F8] px-3 py-1 text-[11px] font-extrabold text-[#0B111E]"
+                            >
+                              Pakai Slot Aman ({guardWarning.suggested_slot.replace("T", " ")} WIB)
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              guardWarning.action === "schedule"
+                                ? handleSchedule(true)
+                                : handlePublishNow(true)
+                            }
+                            className="rounded-lg border border-amber-300/50 bg-amber-500/20 px-3 py-1 text-[11px] font-bold text-amber-100"
+                          >
+                            Tetap Lanjutkan (Force)
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {manualOpen && !isReviewer && (
                       <div className="space-y-3 rounded-xl border border-emerald-400/30 bg-[#182235] p-3.5 text-xs">
@@ -904,10 +999,72 @@ export function ContentTab({
                 </div>
 
                 <div>
-                  <label className="text-xs font-semibold text-[#94A3B8]">Title Hook (YT Shorts)</label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-[#94A3B8]">Title Hook (YT Shorts — Opsi A)</label>
+                    <button
+                      type="button"
+                      onClick={handleGenerateHooks}
+                      disabled={hooksBusy}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#FF8A00]/40 bg-[#FF8A00]/10 px-2.5 py-1 text-[11px] font-bold text-[#FFB347] hover:bg-[#FF8A00]/20 disabled:opacity-50"
+                    >
+                      {hooksBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                      Generate A/B &amp; Pin Comment
+                    </button>
+                  </div>
                   <input
                     value={titleHook}
                     onChange={(e) => setTitleHook(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-white/15 bg-[#121926] px-3.5 py-2 text-sm text-[#F8FAFC]"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-[#94A3B8]">Judul Alternatif (A/B Hook B)</label>
+                    {altTitleHook.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const prevA = titleHook;
+                          setTitleHook(altTitleHook);
+                          setAltTitleHook(prevA);
+                        }}
+                        className="text-[11px] font-bold text-[#08E8F8] hover:underline"
+                      >
+                        Swap ke Judul Utama
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    value={altTitleHook}
+                    onChange={(e) => setAltTitleHook(e.target.value)}
+                    placeholder="Alternatif judul B anti-spoiler..."
+                    className="mt-1 w-full rounded-xl border border-white/15 bg-[#121926] px-3.5 py-2 text-sm text-[#F8FAFC]"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-[#94A3B8]">Pinned Comment (Pemicu Debat A vs B)</label>
+                    {pinnedComment.trim() && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(pinnedComment.trim());
+                          setCopied("pin");
+                          setTimeout(() => setCopied(""), 1800);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 hover:underline"
+                      >
+                        {copied === "pin" ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                        {copied === "pin" ? "Tersalin" : "Copy Pin Comment"}
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    value={pinnedComment}
+                    onChange={(e) => setPinnedComment(e.target.value)}
+                    placeholder="Mis. Kalian tim A atau tim B? Tulis alasan di bawah!"
                     className="mt-1 w-full rounded-xl border border-white/15 bg-[#121926] px-3.5 py-2 text-sm text-[#F8FAFC]"
                   />
                 </div>

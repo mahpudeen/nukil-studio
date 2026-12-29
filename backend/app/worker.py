@@ -137,6 +137,11 @@ class PipelineWorker:
                     log_cb(f"{saved_cnt} klip otomatis disimpan ke tab Content.", "info")
             if updated:
                 self.broker.publish(job_id, "status", updated)
+                if res_status == "awaiting_plan":
+                    pipeline._notify_telegram(
+                        f"🧠 Transkrip siap ({job['niche']}): {updated.get('video_title') or job_id}\n"
+                        "Ketik /nukil di Mac untuk kurasi Neon & auto-render."
+                    )
         except pipeline.JobCancelled:
             log_cb("Job dihentikan oleh pengguna.", "warn")
             updated = db.update_job(job_id, status="stopped", step="stopped", error="Dihentikan oleh pengguna.")
@@ -148,6 +153,9 @@ class PipelineWorker:
             updated = db.update_job(job_id, status="failed", step="failed", error=err)
             if updated:
                 self.broker.publish(job_id, "status", updated)
+                pipeline._notify_telegram(
+                    f"❌ Job gagal ({job['niche']}): {updated.get('video_title') or job_id}\n{err[:200]}"
+                )
         finally:
             pipeline.clear_cancel(job_id)
             self.active_job_id = None

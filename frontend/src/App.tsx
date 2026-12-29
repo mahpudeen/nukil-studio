@@ -375,7 +375,7 @@ export default function App() {
             onOpenContent={handleOpenContent}
           />
         )}
-        {tab === "analytics" && <AnalyticsTab />}
+        {tab === "analytics" && <AnalyticsTab onOpenContent={handleOpenContent} />}
         {tab === "creators" && <CreatorsTab />}
         {tab === "autopilot" && <AutopilotTab onJobCreated={handleJobCreated} />}
         {tab === "settings" && (

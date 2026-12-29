@@ -101,7 +101,11 @@ function scoreColor(score: number): string {
   return "text-rose-300 border-rose-400/40 bg-rose-500/15";
 }
 
-export function AnalyticsTab() {
+interface AnalyticsTabProps {
+  onOpenContent?: (id: string) => void;
+}
+
+export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
   const [niche, setNiche] = useState<Niche>("podcast");
   const [data, setData] = useState<AnalyticsResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -531,6 +535,83 @@ export function AnalyticsTab() {
               </div>
             )}
           </div>
+
+          {/* Repurpose Winners */}
+          {data.repurpose_opportunities && data.repurpose_opportunities.length > 0 && (
+            <div className="rounded-2xl border border-[#FF8A00]/30 bg-[#182235] p-5">
+              <h2 className="text-sm font-extrabold text-[#FFB347]">
+                Peluang Repurpose Pemenang Lintas Platform
+              </h2>
+              <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+                Video berperforma tinggi yang belum terdeteksi di platform lain.
+              </p>
+              <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                {data.repurpose_opportunities.map((op, i) => (
+                  <div
+                    key={`${op.source_platform}:${i}:${op.title}`}
+                    className="flex gap-3 rounded-xl border border-white/10 bg-[#121926] p-3"
+                  >
+                    {op.thumbnail_url ? (
+                      <img
+                        src={op.thumbnail_url}
+                        alt={op.title}
+                        className="h-16 w-12 shrink-0 rounded-md border border-white/10 object-cover"
+                        loading="lazy"
+                      />
+                    ) : (
+                      <div className="flex h-16 w-12 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#182235] text-[#64748B]">
+                        <Video className="h-4 w-4" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                        <span className={`rounded border px-1.5 py-0.5 ${PLATFORM_META[op.source_platform].badgeClass}`}>
+                          {PLATFORM_META[op.source_platform].label}: {fmtNum(op.views)} views
+                        </span>
+                        {op.missing_platforms.map((mp) => (
+                          <span
+                            key={mp}
+                            className="rounded border border-amber-400/35 bg-amber-500/10 px-1.5 py-0.5 text-amber-200"
+                          >
+                            Belum di {PLATFORM_META[mp].label}
+                          </span>
+                        ))}
+                      </div>
+                      <p className="line-clamp-2 text-xs font-semibold text-[#F8FAFC]">{op.title}</p>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        {op.content_id && onOpenContent && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenContent(op.content_id)}
+                            className="rounded-lg bg-[#08E8F8] px-2.5 py-1 font-extrabold text-[#0B111E]"
+                          >
+                            Buka di Content
+                          </button>
+                        )}
+                        {op.url && (
+                          <a
+                            href={op.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2 py-1 font-semibold text-[#CBD5E1] hover:text-[#F8FAFC]"
+                          >
+                            Buka Video <ArrowUpRight className="h-3 w-3" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => navigator.clipboard.writeText(op.title)}
+                          className="rounded-lg border border-white/15 px-2 py-1 font-semibold text-[#CBD5E1] hover:text-[#F8FAFC]"
+                        >
+                          Copy Judul
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* API vs Manual Comparison */}
           {data.method_comparison && (

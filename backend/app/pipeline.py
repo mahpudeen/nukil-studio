@@ -352,14 +352,15 @@ def get_transcript_pack(job: dict[str, Any]) -> dict[str, Any]:
 
 
 def _make_default_schedules(niche: str, count: int) -> list[str]:
-    slots = ["11:00", "17:00", "20:00"] if niche == "podcast" else ["12:00", "18:00", "20:30"]
+    slots = ["12:00", "19:00"]
     wib = dt.timezone(dt.timedelta(hours=7))
     now = dt.datetime.now(wib)
     out: list[str] = []
     for i in range(count):
+        day_offset = i // len(slots)
         hh, mm = map(int, slots[i % len(slots)].split(":"))
-        target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-        if target <= now + dt.timedelta(minutes=25):
+        target = (now + dt.timedelta(days=day_offset)).replace(hour=hh, minute=mm, second=0, microsecond=0)
+        while target <= now + dt.timedelta(minutes=25):
             target += dt.timedelta(days=1)
         out.append(target.strftime("%Y-%m-%d %H:%M WIB"))
     return out
@@ -377,6 +378,27 @@ def _notify_telegram(text: str) -> None:
             )
     except Exception:
         pass
+
+
+def send_telegram_test() -> dict[str, Any]:
+    if not (settings.telegram_bot_token and settings.telegram_chat_id):
+        return {"ok": False, "error": "TELEGRAM_BOT_TOKEN dan TELEGRAM_CHAT_ID belum diisi di .env"}
+    try:
+        url = f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage"
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.post(
+                url,
+                json={
+                    "chat_id": settings.telegram_chat_id,
+                    "text": "✅ Nukil Studio — Notifikasi Telegram aktif!",
+                    "disable_web_page_preview": True,
+                },
+            )
+        if resp.status_code != 200:
+            return {"ok": False, "error": f"HTTP {resp.status_code}: {resp.text[:200]}"}
+        return {"ok": True}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:200]}
 
 
 def regenerate_captions(niche: str, out_dir: Path, log_cb: LogFn | None = None) -> None:
@@ -767,6 +789,8 @@ def run_job_pipeline(job: dict[str, Any], log_cb: LogFn, progress_cb: ProgressFn
                 "creator_name": uploader,
                 "platforms": ["tiktok", "youtube", "facebook", "instagram"],
                 "title_hook": str(c.get("title_hook") or headline)[:92],
+                "alt_title_hook": str(c.get("alt_title_hook") or "").strip()[:92],
+                "pinned_comment": str(c.get("pinned_comment") or "").strip(),
                 "caption": str(c.get("caption") or "").strip(),
                 "hashtags": list(c.get("hashtags") or [f"#nukil{niche}"]),
                 "headline": headline,

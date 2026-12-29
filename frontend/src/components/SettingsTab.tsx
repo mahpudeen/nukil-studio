@@ -29,6 +29,8 @@ export function SettingsTab({ health, onRefresh, oauthNotice, oauthError }: Prop
   const [extracting, setExtracting] = useState(false);
   const [cookieMsg, setCookieMsg] = useState("");
   const [socialMsg, setSocialMsg] = useState("");
+  const [tgBusy, setTgBusy] = useState(false);
+  const [tgMsg, setTgMsg] = useState("");
 
   function loadSocial() {
     api.socialStatus().then(setSocial).catch(() => {});
@@ -70,6 +72,19 @@ export function SettingsTab({ health, onRefresh, oauthNotice, oauthError }: Prop
       setLlmResult(err instanceof Error ? err.message : "Error koneksi LLM");
     } finally {
       setTesting(false);
+    }
+  }
+
+  async function handleTestTelegram() {
+    setTgBusy(true);
+    setTgMsg("");
+    try {
+      const res = await api.testTelegram();
+      setTgMsg(res.ok ? "Notifikasi Telegram terkirim!" : `Gagal: ${res.error}`);
+    } catch (err) {
+      setTgMsg(err instanceof Error ? err.message : "Gagal test Telegram");
+    } finally {
+      setTgBusy(false);
     }
   }
 
@@ -330,6 +345,23 @@ export function SettingsTab({ health, onRefresh, oauthNotice, oauthError }: Prop
               <dd className="mt-1 font-bold text-[#F8FAFC]">
                 {health?.active_job_id ? `Job ${health.active_job_id}` : "Idle (concurrency = 1)"}
               </dd>
+            </div>
+            <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#121926] p-3.5">
+              <div>
+                <dt className="text-xs text-[#94A3B8]">Notifikasi Telegram</dt>
+                <dd className={`mt-0.5 text-xs font-bold ${health?.telegram_configured ? "text-emerald-400" : "text-amber-300"}`}>
+                  {health?.telegram_configured ? "Aktif (awaiting_plan / publish / fail)" : "Belum diisi (.env)"}
+                </dd>
+                {tgMsg && <p className="mt-1 text-[11px] text-[#3EEFFF]">{tgMsg}</p>}
+              </div>
+              <button
+                type="button"
+                onClick={handleTestTelegram}
+                disabled={tgBusy || !health?.telegram_configured}
+                className="rounded-xl border border-white/15 bg-[#182235] px-3 py-1.5 text-[11px] font-bold text-[#F8FAFC] hover:border-[#08E8F8] disabled:opacity-45"
+              >
+                {tgBusy ? "Mengirim..." : "Test Telegram"}
+              </button>
             </div>
           </dl>
         </div>
