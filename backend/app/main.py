@@ -4,6 +4,7 @@ import asyncio
 import datetime as dt
 import hashlib
 import hmac
+import io
 import json
 import re
 import shutil
@@ -11,6 +12,7 @@ import subprocess
 import threading
 import time
 import uuid
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
@@ -22,7 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import analytics, creators, db, llm, pipeline, scheduler, tiktok
+from . import analytics, creators, db, llm, media_sign, pipeline, scheduler, tiktok
 from .config import settings
 from .worker import broker, worker
 
@@ -146,7 +148,7 @@ def _is_authenticated(request: Request) -> bool:
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
-    if path.startswith("/api/") and path not in _PUBLIC_API_PATHS:
+    if path.startswith("/api/") and path not in _PUBLIC_API_PATHS and not path.startswith("/api/public/media/"):
         if settings.studio_password.strip():
             role = _get_auth_role(request)
             if role is None:
@@ -235,6 +237,22 @@ class CreateJobBody(BaseModel):
     max_clips: int = Field(default=2, ge=1, le=3)
     cold_open: bool = True
     planner: str = Field(default="auto", pattern="^(auto|agy)$")
+    analyze_photo: bool = False
+
+
+class GeneratePhotoBody(BaseModel):
+    mode: str = Field(default="auto", pattern="^(auto|single|carousel)$")
+    style: str = "auto"
+    instruction: str = Field(default="", max_length=1000)
+
+
+class RerenderPhotoBody(BaseModel):
+    photo: dict[str, Any]
+
+
+class AddClipBody(BaseModel):
+    planner: str = Field(default="auto", pattern="^(auto|agy)$")
+    instruction: str = Field(default="", max_length=1000)
 
 
 class UpdateMetaBody(BaseModel):
@@ -292,6 +310,7 @@ class ResolveChannelBody(BaseModel):
 
 class SaveContentFromJobBody(BaseModel):
     clip_id: Optional[str] = None
+    photo_id: Optional[str] = None
 
 
 class UpdateContentBody(BaseModel):
@@ -326,6 +345,8 @@ class SubmitPlanBody(BaseModel):
     clips: list[dict[str, Any]] = Field(min_length=1, max_length=5)
     auto_save_content: bool = True
     auto_upload: Optional[bool] = None
+    photo_analysis: Optional[dict[str, Any]] = None
+    append: bool = False
 
 
 class SaveInsightBody(BaseModel):
@@ -333,6 +354,13 @@ class SaveInsightBody(BaseModel):
     insight: dict[str, Any]
     model: str = "AGY (Neon)"
     tokens_used: int = 0
+
+
+class SetVideoMethodBody(BaseModel):
+    niche: str = Field(pattern="^(podcast|gaming)$")
+    platform: str = Field(pattern="^(youtube|facebook|instagram)$")
+    video_id: str = Field(min_length=1)
+    method: str = Field(default="", pattern="^(api|manual|)$")
 
 
 class TikTokPublishBody(BaseModel):
@@ -371,6 +399,25 @@ def api_health():
     }
 
 
+def _enrich_scan_items(niche: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    active_vids = {
+        pipeline.extract_video_id(u)
+        for u in db.list_active_job_urls(niche)
+        if u
+    }
+    active_vids.discard("")
+    for it in items:
+        vid = str(
+            it.get("video_id")
+            or it.get("id")
+            or pipeline.extract_video_id(str(it.get("url") or ""))
+        )
+        it["video_id"] = vid
+        it["already_processed"] = db.is_video_processed(vid) if vid else False
+        it["in_queue"] = bool(vid and vid in active_vids)
+    return items
+
+
 @app.get("/api/scan")
 def api_scan(
     niche: str = Query("podcast", pattern="^(podcast|gaming)$"),
@@ -381,9 +428,27 @@ def api_scan(
 ):
     try:
         items = pipeline.scan_creators(niche=niche, days=days, creator=creator, tag=tag, limit=limit)
-        return {"niche": niche, "days": days, "items": items}
+        items = _enrich_scan_items(niche, items)
+        if not creator.strip() and not tag.strip():
+            cached = db.save_scan_cache(niche, days, items)
+            return {"niche": niche, "days": days, "items": items, "scanned_at": cached["scanned_at"]}
+        return {"niche": niche, "days": days, "items": items, "scanned_at": db.now_iso()}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/scan/latest")
+def api_scan_latest(niche: str = Query("podcast", pattern="^(podcast|gaming)$")):
+    cached = db.get_scan_cache(niche)
+    if not cached:
+        return {"niche": niche, "days": 2, "items": [], "scanned_at": ""}
+    items = _enrich_scan_items(niche, list(cached["items"]))
+    return {
+        "niche": niche,
+        "days": cached["days"],
+        "items": items,
+        "scanned_at": cached["scanned_at"],
+    }
 
 
 @app.get("/api/jobs")
@@ -404,6 +469,7 @@ def api_create_job(body: CreateJobBody):
             "cold_open": body.cold_open,
             "trigger": "manual",
             "planner": body.planner,
+            "analyze_photo": body.analyze_photo,
         },
         video_title=body.video_title.strip(),
         creator_slug=body.creator_slug.strip(),
@@ -700,6 +766,204 @@ def api_cleanup_job(job_id: str):
     return {"ok": True, "freed_mb": round(freed / (1024 * 1024), 1)}
 
 
+def _build_photo_zip_response(
+    niche: str,
+    workdir: Path,
+    photo: dict[str, Any],
+    base_name: str,
+) -> StreamingResponse:
+    out_dir = (workdir / "out").resolve()
+    files = [str(f) for f in (photo.get("files") or ([photo["file"]] if photo.get("file") else [])) if f]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fn in files:
+            fp = (out_dir / Path(fn).name).resolve()
+            if out_dir in fp.parents and fp.is_file():
+                zf.write(fp, arcname=fp.name)
+        cap_lines: list[str] = []
+        title_hook = str(photo.get("title_hook") or "").strip()
+        if title_hook:
+            cap_lines.append(f"JUDUL: {title_hook}")
+        for plat in ("facebook", "instagram", "tiktok"):
+            _, desc, _ = pipeline._build_platform_caption(niche, {**photo, "media_type": photo.get("media_type") or "photo"}, plat)
+            cap_lines.append(f"\n=== {plat.upper()} ===\n{desc}")
+        if cap_lines:
+            zf.writestr("caption.txt", "\n".join(cap_lines).strip() + "\n")
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{base_name}.zip"'},
+    )
+
+
+@app.get("/api/public/media/{token}/{filename}")
+def api_public_media(token: str, filename: str):
+    content_id = media_sign.verify_media_token(token, filename)
+    if not content_id:
+        raise HTTPException(status_code=403, detail="Token media tidak valid atau kedaluwarsa.")
+    content = db.get_content(content_id)
+    if not content or not content.get("workdir"):
+        raise HTTPException(status_code=404, detail="Media tidak ditemukan.")
+    out_dir = (Path(content["workdir"]) / "out").resolve()
+    target = (out_dir / Path(filename).name).resolve()
+    if out_dir not in target.parents or not target.is_file():
+        raise HTTPException(status_code=404, detail="File gambar tidak ditemukan.")
+    mime = "image/png" if target.suffix.lower() == ".png" else "image/jpeg"
+    return FileResponse(target, media_type=mime)
+
+
+@app.post("/api/jobs/{job_id}/photos/generate")
+def api_generate_job_photo(job_id: str, body: GeneratePhotoBody):
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
+    if job["status"] in ("running", "uploading"):
+        raise HTTPException(status_code=409, detail="Job sedang berjalan, tunggu atau Stop dulu.")
+    if not job.get("workdir"):
+        raise HTTPException(status_code=400, detail="Workdir job belum tersedia.")
+
+    def _run() -> None:
+        def log_cb(msg: str, level: str = "info") -> None:
+            entry = db.append_log(job_id, msg, level)
+            broker.publish(job_id, "log", entry)
+
+        try:
+            pipeline.clear_cancel(job_id)
+            upd = db.update_job(job_id, status="running", step="photo_generate", progress=70)
+            if upd:
+                broker.publish(job_id, "status", upd)
+            res = pipeline.generate_job_photo(
+                job=job,
+                mode_pref=body.mode,
+                style_pref=body.style,
+                instruction=body.instruction,
+                log_cb=log_cb,
+            )
+            done = db.update_job(
+                job_id,
+                status="review",
+                step="photo_ready" if res.get("rendered") else "photo_skipped",
+                progress=100,
+                tokens_used=res.get("tokens_used", job.get("tokens_used") or 0),
+                error="",
+            )
+            if done:
+                broker.publish(job_id, "status", done)
+        except Exception as exc:
+            log_cb(f"ERROR generate foto: {exc}", "error")
+            failed = db.update_job(job_id, status="review", step="photo_failed", error=str(exc))
+            if failed:
+                broker.publish(job_id, "status", failed)
+        finally:
+            pipeline.clear_cancel(job_id)
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {"started": True, "job_id": job_id}
+
+
+@app.post("/api/jobs/{job_id}/photos/{photo_id}/rerender")
+def api_rerender_job_photo(job_id: str, photo_id: str, body: RerenderPhotoBody):
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
+    if job["status"] in ("running", "uploading"):
+        raise HTTPException(status_code=409, detail="Job sedang berjalan.")
+    if not job.get("workdir"):
+        raise HTTPException(status_code=400, detail="Workdir job belum tersedia.")
+
+    def log_cb(msg: str, level: str = "info") -> None:
+        entry = db.append_log(job_id, msg, level)
+        broker.publish(job_id, "log", entry)
+
+    try:
+        rendered = pipeline.rerender_photo_post(job, photo_id, body.photo, log_cb)
+        latest = db.get_job(job_id)
+        if latest:
+            broker.publish(job_id, "status", latest)
+        return {"ok": True, "photo": rendered, "job": latest}
+    except Exception as exc:
+        log_cb(f"ERROR re-render foto {photo_id}: {exc}", "error")
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/jobs/{job_id}/photos/{photo_id}/download-zip")
+def api_download_job_photo_zip(job_id: str, photo_id: str):
+    job = db.get_job(job_id)
+    if not job or not job.get("workdir"):
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
+    photo = next((p for p in (job.get("photos") or []) if str(p.get("id")) == photo_id), None)
+    if not photo:
+        raise HTTPException(status_code=404, detail="Konten foto tidak ditemukan.")
+    return _build_photo_zip_response(job["niche"], Path(job["workdir"]), photo, f"{job_id}_{photo_id}")
+
+
+@app.post("/api/jobs/{job_id}/clips/add")
+def api_add_job_clip(job_id: str, body: AddClipBody):
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
+    if job["status"] in ("running", "uploading"):
+        raise HTTPException(status_code=409, detail="Job sedang berjalan, tunggu atau Stop dulu.")
+    if not job.get("workdir"):
+        raise HTTPException(status_code=400, detail="Workdir job belum tersedia.")
+
+    if body.planner == "agy":
+        opts = dict(job.get("options") or {})
+        opts["planner"] = "agy"
+        opts["append_plan"] = True
+        opts["extra_clip_instruction"] = body.instruction.strip()
+        updated = db.update_job(job_id, options=opts, status="awaiting_plan", step="awaiting_plan", error="")
+        db.append_log(job_id, "Menunggu 1 klip tambahan dari AGY (Neon) — jalankan /nukil.")
+        pipeline._notify_telegram(
+            f"🧠 Tambah klip ({job['niche']}): {job.get('video_title') or job_id}\n"
+            f"Instruksi: {body.instruction.strip() or '-'}\nKetik /nukil di Mac."
+        )
+        if updated:
+            broker.publish(job_id, "status", updated)
+        return {"mode": "agy", "job": updated}
+
+    def _run() -> None:
+        def log_cb(msg: str, level: str = "info") -> None:
+            entry = db.append_log(job_id, msg, level)
+            broker.publish(job_id, "log", entry)
+
+        def progress_cb(step: str, progress: int) -> None:
+            upd = db.update_job(job_id, status="running", step=step, progress=progress)
+            if upd:
+                broker.publish(job_id, "status", upd)
+
+        try:
+            pipeline.clear_cancel(job_id)
+            res = pipeline.add_extra_video_clip(job, body.instruction, log_cb, progress_cb)
+            done = db.update_job(
+                job_id,
+                status="review",
+                step="complete",
+                progress=100,
+                clips=res["clips"],
+                tokens_used=res["tokens_used"],
+                error="",
+            )
+            if done:
+                broker.publish(job_id, "status", done)
+        except pipeline.JobCancelled:
+            log_cb("Tambah klip dihentikan oleh pengguna.", "warn")
+            stopped = db.update_job(job_id, status="review", step="stopped", error="Tambah klip dihentikan.")
+            if stopped:
+                broker.publish(job_id, "status", stopped)
+        except Exception as exc:
+            log_cb(f"ERROR tambah klip: {exc}", "error")
+            failed = db.update_job(job_id, status="review", step="add_clip_failed", error=str(exc))
+            if failed:
+                broker.publish(job_id, "status", failed)
+        finally:
+            pipeline.clear_cancel(job_id)
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {"started": True, "mode": "auto", "job_id": job_id}
+
+
 @app.get("/api/jobs/{job_id}/files/{filename}")
 def api_get_file(job_id: str, filename: str):
     job = db.get_job(job_id)
@@ -736,6 +1000,7 @@ def api_save_contents_from_job(job_id: str, body: SaveContentFromJobBody = SaveC
     if not job:
         raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
     clips: list[dict[str, Any]] = job.get("clips") or []
+    photos: list[dict[str, Any]] = job.get("photos") or []
     if job.get("workdir"):
         meta_path = Path(job["workdir"]) / "out" / "meta.json"
         if meta_path.exists():
@@ -743,15 +1008,26 @@ def api_save_contents_from_job(job_id: str, body: SaveContentFromJobBody = SaveC
                 clips = json.loads(meta_path.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
                 pass
-    if not clips:
-        raise HTTPException(status_code=400, detail="Job ini belum memiliki klip untuk disimpan.")
+        pmeta_path = Path(job["workdir"]) / "out" / "photos_meta.json"
+        if pmeta_path.exists():
+            try:
+                photos = json.loads(pmeta_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                pass
 
-    if body.clip_id:
+    if body.photo_id:
+        selected = [p for p in photos if str(p.get("id")) == body.photo_id]
+        if not selected:
+            raise HTTPException(status_code=404, detail=f"Foto {body.photo_id} tidak ditemukan.")
+    elif body.clip_id:
         selected = [c for c in clips if str(c.get("id")) == body.clip_id]
         if not selected:
             raise HTTPException(status_code=404, detail=f"Klip {body.clip_id} tidak ditemukan.")
     else:
-        selected = clips
+        selected = [*clips, *photos]
+
+    if not selected:
+        raise HTTPException(status_code=400, detail="Job ini belum memiliki klip atau foto untuk disimpan.")
 
     saved = [db.upsert_content_from_clip(job, c) for c in selected]
     return {"saved": saved, "count": len(saved)}
@@ -1132,6 +1408,51 @@ def api_rerender_content(content_id: str, body: RerenderClipBody):
     return {"started": True, "content_id": content_id, "job_id": job_id, "clip_id": clip_id}
 
 
+@app.get("/api/contents/{content_id}/download-zip")
+def api_download_content_zip(content_id: str):
+    content = db.get_content(content_id)
+    if not content or not content.get("workdir"):
+        raise HTTPException(status_code=404, detail="Content tidak ditemukan.")
+    photo = dict(content.get("clip") or {})
+    if not photo.get("file"):
+        photo["file"] = content["file"]
+    photo["title_hook"] = content.get("title_hook") or photo.get("title_hook") or ""
+    photo["caption"] = content.get("caption") or photo.get("caption") or ""
+    photo["hashtags"] = content.get("hashtags") or photo.get("hashtags") or []
+    photo["media_type"] = content.get("media_type") or photo.get("media_type") or "photo"
+    return _build_photo_zip_response(
+        content["niche"], Path(content["workdir"]), photo, f"{content_id}_{content['clip_id']}"
+    )
+
+
+@app.post("/api/contents/{content_id}/rerender-photo")
+def api_rerender_content_photo(content_id: str, body: RerenderPhotoBody):
+    content = db.get_content(content_id)
+    if not content:
+        raise HTTPException(status_code=404, detail="Content tidak ditemukan.")
+    job = db.get_job(content["job_id"])
+    if not job:
+        raise HTTPException(status_code=404, detail="Job induk tidak ditemukan.")
+    if job["status"] in ("running", "uploading"):
+        raise HTTPException(status_code=409, detail="Job sedang berjalan.")
+
+    def log_cb(msg: str, level: str = "info") -> None:
+        entry = db.append_log(job["id"], msg, level)
+        broker.publish(job["id"], "log", entry)
+
+    try:
+        rendered = pipeline.rerender_photo_post(job, content["clip_id"], body.photo, log_cb)
+        updated_content = db.get_content(content_id)
+        if updated_content:
+            updated_content["platform_credits"] = pipeline.build_platform_credits(
+                updated_content["niche"], updated_content
+            )
+        return {"ok": True, "photo": rendered, "content": updated_content}
+    except Exception as exc:
+        log_cb(f"ERROR re-render foto content {content_id}: {exc}", "error")
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 @app.delete("/api/contents/{content_id}")
 def api_delete_content(content_id: str):
     content = db.get_content(content_id)
@@ -1154,7 +1475,7 @@ def _extract_post_id_from_url(platform: str, url: str) -> str:
             if m:
                 return m.group(1)
     elif platform == "facebook":
-        for pat in (r"/reel/(\d+)", r"/videos/(\d+)", r"[?&]v=(\d+)"):
+        for pat in (r"/reel/(\d+)", r"/videos/(\d+)", r"/posts/([A-Za-z0-9_.-]+)", r"[?&](?:v|fbid|story_fbid)=(\d+)"):
             m = re.search(pat, u)
             if m:
                 return m.group(1)
@@ -1501,21 +1822,37 @@ def api_submit_job_plan(job_id: str, body: SubmitPlanBody):
             }
         )
 
-    for pat in ("clip*_words.json", "clip*_edits.json", "clip*_raw.mp4"):
-        for fp in clips_dir.glob(pat):
-            try:
-                fp.unlink()
-            except OSError:
-                pass
+    opts = dict(job.get("options") or {})
+    if body.append:
+        existing_raw = list(job.get("clips") or [])
+        existing_ids = {str(c.get("id")) for c in existing_raw}
+        merged_clips = existing_raw + [c for c in norm_clips if str(c.get("id")) not in existing_ids]
+        final_clips = merged_clips
+        opts["append_plan"] = False
+    else:
+        final_clips = norm_clips
+        for pat in ("clip*_words.json", "clip*_edits.json", "clip*_raw.mp4"):
+            for fp in clips_dir.glob(pat):
+                try:
+                    fp.unlink()
+                except OSError:
+                    pass
 
     (clips_dir / "clips.json").write_text(
-        json.dumps(norm_clips, indent=2, ensure_ascii=False), encoding="utf-8"
+        json.dumps(final_clips, indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    opts = dict(job.get("options") or {})
+
+    if body.photo_analysis is not None:
+        photos_dir = workdir / "photos"
+        photos_dir.mkdir(parents=True, exist_ok=True)
+        (photos_dir / "photo_plan.json").write_text(
+            json.dumps(body.photo_analysis, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+
     opts["planner"] = "agy"
     opts["plan_ready"] = True
     opts["auto_save_content"] = bool(body.auto_save_content)
-    opts["max_clips"] = max(int(opts.get("max_clips") or 2), len(norm_clips))
+    opts["max_clips"] = max(int(opts.get("max_clips") or 2), len(final_clips))
     updates: dict[str, Any] = {
         "options": opts,
         "status": "queued",
@@ -1523,10 +1860,22 @@ def api_submit_job_plan(job_id: str, body: SubmitPlanBody):
         "progress": 40,
         "error": "",
     }
+    if body.photo_analysis is not None:
+        updates["photo_analysis"] = {
+            "suitable": bool(body.photo_analysis.get("suitable")),
+            "mode": str(body.photo_analysis.get("mode") or "none"),
+            "style": str(body.photo_analysis.get("style") or ""),
+            "reason": str(body.photo_analysis.get("reason") or ""),
+        }
     if body.auto_upload is not None:
         updates["auto_upload"] = bool(body.auto_upload)
     updated = db.update_job(job_id, **updates)
-    db.append_log(job_id, f"Plan dari AGY (Neon) diterima ({len(norm_clips)} klip) — masuk antrean auto-render.")
+    db.append_log(
+        job_id,
+        f"Plan dari AGY (Neon) diterima ({len(norm_clips)} klip"
+        f"{' · append' if body.append else ''}"
+        f"{' + analisa foto' if body.photo_analysis else ''}) — masuk antrean auto-render.",
+    )
     worker.notify()
     return updated
 
@@ -1540,6 +1889,88 @@ def api_analytics_ai_insight(
         insight, tokens, model = llm.analyze_account_performance(niche, data)
         saved = db.save_analytics_insight(niche=niche, insight=insight, model=model, tokens_used=tokens)
         return {"ok": True, **saved}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/dashboard")
+def api_dashboard():
+    now_wib = dt.datetime.now(scheduler.WIB)
+    today_wib = now_wib.strftime("%Y-%m-%d")
+    cutoff_7d = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)).isoformat()
+    contents = db.list_contents(limit=500)
+
+    slots_today = {"podcast": 0, "gaming": 0}
+    pub_7d = {"total": 0, "api": 0, "manual": 0, "video": 0, "photo": 0}
+
+    for c in contents:
+        niche = str(c.get("niche") or "")
+        sched = str(c.get("scheduled_at") or "")
+        pub_at = str(c.get("published_at") or "")
+        status = str(c.get("status") or "")
+        mt = str(c.get("media_type") or "video")
+
+        if niche in slots_today:
+            if (status in ("scheduled", "publishing") and sched.startswith(today_wib)) or (
+                status == "published" and pub_at.startswith(today_wib)
+            ):
+                slots_today[niche] += 1
+
+        if status == "published" and pub_at and pub_at >= cutoff_7d:
+            pub_7d["total"] += 1
+            if mt in ("photo", "carousel"):
+                pub_7d["photo"] += 1
+            else:
+                pub_7d["video"] += 1
+            pr = c.get("publish_results") or {}
+            methods = {
+                ("manual" if str(r.get("method") or "").lower() == "manual" else "api")
+                for r in pr.values()
+                if isinstance(r, dict) and r.get("ok")
+            }
+            if "api" in methods:
+                pub_7d["api"] += 1
+            if "manual" in methods:
+                pub_7d["manual"] += 1
+
+    scan_meta: dict[str, Any] = {}
+    for n in ("podcast", "gaming"):
+        cached = db.get_scan_cache(n)
+        scan_meta[n] = (
+            {
+                "scanned_at": cached["scanned_at"],
+                "count": len(cached["items"]),
+                "days": cached["days"],
+            }
+            if cached
+            else {"scanned_at": "", "count": 0, "days": 2}
+        )
+
+    return {
+        "today_wib": today_wib,
+        "slots_today": slots_today,
+        "published_7d": pub_7d,
+        "insights": {
+            "podcast": db.get_analytics_insight("podcast"),
+            "gaming": db.get_analytics_insight("gaming"),
+        },
+        "scan_meta": scan_meta,
+    }
+
+
+@app.put("/api/analytics/video-method")
+def api_set_video_method(body: SetVideoMethodBody):
+    try:
+        db.set_video_publish_method(body.niche, body.platform, body.video_id, body.method)
+        recomp = analytics.recompute_cached_methods(body.niche)
+        return {
+            "ok": True,
+            "niche": body.niche,
+            "platform": body.platform,
+            "video_id": body.video_id,
+            "method": body.method,
+            "method_comparison": recomp["method_comparison"] if recomp else None,
+        }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -1561,7 +1992,7 @@ def api_save_analytics_insight(body: SaveInsightBody):
 @app.get("/api/tiktok/auth")
 def api_tiktok_auth(
     niche: str = Query("podcast", pattern="^(podcast|gaming)$"),
-    return_to: str = Query("/?tab=settings"),
+    return_to: str = Query("/settings"),
 ):
     try:
         url = tiktok.build_auth_url(niche=niche, return_to=return_to)
@@ -1579,19 +2010,19 @@ def api_tiktok_callback(
 ):
     if error:
         msg = error_description or error
-        return RedirectResponse(url=f"/?{urlencode({'tab': 'settings', 'tiktok_error': msg})}", status_code=302)
+        return RedirectResponse(url=f"/settings?{urlencode({'tiktok_error': msg})}", status_code=302)
     if not code or not state:
         return RedirectResponse(
-            url=f"/?{urlencode({'tab': 'settings', 'tiktok_error': 'Parameter code/state TikTok tidak lengkap.'})}",
+            url=f"/settings?{urlencode({'tiktok_error': 'Parameter code/state TikTok tidak lengkap.'})}",
             status_code=302,
         )
     try:
         res = tiktok.exchange_code(code=code, state=state)
-        qs = urlencode({"tab": "settings", "tiktok": "connected", "niche": res["niche"]})
-        return RedirectResponse(url=f"/?{qs}", status_code=302)
+        qs = urlencode({"tiktok": "connected", "niche": res["niche"]})
+        return RedirectResponse(url=f"/settings?{qs}", status_code=302)
     except Exception as exc:
-        qs = urlencode({"tab": "settings", "tiktok_error": str(exc)[:300]})
-        return RedirectResponse(url=f"/?{qs}", status_code=302)
+        qs = urlencode({"tiktok_error": str(exc)[:300]})
+        return RedirectResponse(url=f"/settings?{qs}", status_code=302)
 
 
 @app.delete("/api/tiktok/accounts/{niche}")

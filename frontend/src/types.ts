@@ -6,6 +6,59 @@ export type PlatformTarget = "youtube" | "facebook" | "instagram" | "tiktok";
 
 export type ContentStatus = "saved" | "scheduled" | "publishing" | "published" | "failed";
 
+export type MediaType = "video" | "photo" | "carousel";
+
+export type PhotoStyle =
+  | "hot_take"
+  | "news"
+  | "quote"
+  | "versus"
+  | "reaction"
+  | "story"
+  | "listicle"
+  | "qa";
+
+export interface PhotoSlide {
+  ts: number;
+  ts2?: number | null;
+  badge?: string;
+  headline: string;
+  highlight?: string;
+  body?: string;
+  speaker?: string;
+}
+
+export interface PhotoPostMeta {
+  id: string;
+  media_type?: "photo" | "carousel";
+  mode?: "single" | "carousel";
+  style: PhotoStyle | string;
+  file: string;
+  thumb?: string;
+  files?: string[];
+  slides: PhotoSlide[];
+  headline?: string;
+  title_hook: string;
+  pinned_comment?: string;
+  caption: string;
+  hashtags: string[];
+  speaker?: string;
+  platforms?: string[];
+  source_url?: string;
+  creator_slug?: string;
+  creator_name?: string;
+  reason?: string;
+  rev?: number;
+  platform_credits?: Record<string, string>;
+}
+
+export interface PhotoAnalysis {
+  suitable?: boolean;
+  mode?: "single" | "carousel" | "none" | string;
+  style?: string;
+  reason?: string;
+}
+
 export interface PublishPlatformResult {
   ok: boolean;
   method?: "api" | "manual";
@@ -23,6 +76,7 @@ export interface ContentItem {
   clip_id: string;
   niche: Niche;
   status: ContentStatus;
+  media_type?: MediaType;
   title_hook: string;
   headline: string;
   caption: string;
@@ -81,6 +135,12 @@ export interface ClipMeta {
   render_opts?: RenderOpts;
   rev?: number;
   platform_credits?: Record<string, string>;
+  media_type?: MediaType;
+  style?: PhotoStyle | string;
+  mode?: "single" | "carousel";
+  files?: string[];
+  slides?: PhotoSlide[];
+  speaker?: string;
 }
 
 export interface JobLog {
@@ -104,6 +164,8 @@ export interface Job {
   options: Record<string, unknown>;
   workdir: string;
   clips: ClipMeta[];
+  photos?: PhotoPostMeta[];
+  photo_analysis?: PhotoAnalysis;
   tokens_used: number;
   error: string;
   created_at: string;
@@ -126,6 +188,14 @@ export interface ScanItem {
   views_str?: string;
   upload_date?: string;
   already_processed?: boolean;
+  in_queue?: boolean;
+}
+
+export interface ScanResponse {
+  niche: Niche;
+  days: number;
+  items: ScanItem[];
+  scanned_at?: string;
 }
 
 export interface ScheduleConfig {
@@ -270,6 +340,47 @@ export interface AnalyticsVideoItem {
   engagement_rate: number | null;
   caption: string;
   publish_method?: "api" | "manual" | null;
+  publish_method_source?: "auto" | "override" | null;
+}
+
+export interface MethodBucket {
+  count: number;
+  views_count: number;
+  total_views: number;
+  avg_views: number;
+  median_views: number;
+  total_likes: number;
+  avg_likes: number;
+  total_comments: number;
+  avg_comments: number;
+  avg_engagement_rate: number;
+}
+
+export interface AnalyticsMethodComparison {
+  api: MethodBucket;
+  manual: MethodBucket;
+  untagged: MethodBucket;
+  by_platform: Record<
+    "youtube" | "facebook" | "instagram",
+    {
+      api: MethodBucket;
+      manual: MethodBucket;
+    }
+  >;
+}
+
+export interface DashboardSummary {
+  today_wib: string;
+  slots_today: Record<Niche, number>;
+  published_7d: {
+    total: number;
+    api: number;
+    manual: number;
+    video: number;
+    photo: number;
+  };
+  insights: Record<Niche, AnalyticsInsightRecord | null>;
+  scan_meta: Record<Niche, { scanned_at: string; count: number; days: number }>;
 }
 
 export interface AnalyticsPlatformSummary {
@@ -352,17 +463,7 @@ export interface AnalyticsResponse {
   platforms: Record<AnalyticsPlatformKey, AnalyticsPlatformSummary>;
   videos: AnalyticsVideoItem[];
   snapshots: AnalyticsSnapshotRow[];
-  method_comparison?: Record<
-    "api" | "manual",
-    {
-      count: number;
-      views_count: number;
-      total_views: number;
-      avg_views: number;
-      total_likes: number;
-      avg_likes: number;
-    }
-  >;
+  method_comparison?: AnalyticsMethodComparison;
   repurpose_opportunities?: AnalyticsRepurposeItem[];
   last_insight: AnalyticsInsightRecord | null;
 }

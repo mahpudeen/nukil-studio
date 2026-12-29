@@ -111,15 +111,19 @@ class PipelineWorker:
                 if res.get("progress") is not None
                 else (35 if res_status == "awaiting_plan" else 100)
             )
-            updated = db.update_job(
-                job_id,
-                status=res_status,
-                step=res_step,
-                progress=res_progress,
-                clips=res["clips"],
-                tokens_used=res["tokens_used"],
-                error="",
-            )
+            update_fields: dict[str, Any] = {
+                "status": res_status,
+                "step": res_step,
+                "progress": res_progress,
+                "clips": res["clips"],
+                "tokens_used": res["tokens_used"],
+                "error": "",
+            }
+            if "photos" in res:
+                update_fields["photos"] = res["photos"]
+            if "photo_analysis" in res:
+                update_fields["photo_analysis"] = res["photo_analysis"]
+            updated = db.update_job(job_id, **update_fields)
             log_cb(f"Job selesai dengan status={res_status} ({res['tokens_used']} token).")
             if (
                 res_status in ("review", "done")
@@ -133,8 +137,18 @@ class PipelineWorker:
                         saved_cnt += 1
                     except Exception:
                         pass
-                if saved_cnt:
-                    log_cb(f"{saved_cnt} klip otomatis disimpan ke tab Content.", "info")
+                photo_saved_cnt = 0
+                for photo in res.get("photos") or []:
+                    try:
+                        db.upsert_content_from_clip(updated, photo)
+                        photo_saved_cnt += 1
+                    except Exception:
+                        pass
+                if saved_cnt or photo_saved_cnt:
+                    log_cb(
+                        f"{saved_cnt} klip video & {photo_saved_cnt} konten foto otomatis disimpan ke tab Content.",
+                        "info",
+                    )
             if updated:
                 self.broker.publish(job_id, "status", updated)
                 if res_status == "awaiting_plan":

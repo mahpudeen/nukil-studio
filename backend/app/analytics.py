@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import os
 import re
+import statistics
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -512,11 +513,57 @@ def _norm_key_text(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()[:36]
 
 
-def _attach_publish_methods(niche: str, videos: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def _new_method_bucket() -> dict[str, Any]:
+    return {
+        "count": 0,
+        "views_count": 0,
+        "total_views": 0,
+        "avg_views": 0,
+        "median_views": 0,
+        "total_likes": 0,
+        "avg_likes": 0.0,
+        "total_comments": 0,
+        "avg_comments": 0.0,
+        "avg_engagement_rate": 0.0,
+        "_views": [],
+        "_engs": [],
+    }
+
+
+def _finalize_bucket(b: dict[str, Any]) -> dict[str, Any]:
+    views_list = b.pop("_views", [])
+    engs_list = b.pop("_engs", [])
+    b["avg_views"] = round(b["total_views"] / b["views_count"]) if b["views_count"] > 0 else 0
+    b["median_views"] = round(statistics.median(views_list)) if views_list else 0
+    b["avg_likes"] = round(b["total_likes"] / b["count"], 1) if b["count"] > 0 else 0.0
+    b["avg_comments"] = round(b["total_comments"] / b["count"], 1) if b["count"] > 0 else 0.0
+    b["avg_engagement_rate"] = round(sum(engs_list) / len(engs_list), 2) if engs_list else 0.0
+    return b
+
+
+def _accumulate_bucket(b: dict[str, Any], v: dict[str, Any]) -> None:
+    b["count"] += 1
+    b["total_likes"] += _safe_int(v.get("likes"))
+    b["total_comments"] += _safe_int(v.get("comments"))
+    if v.get("views") is not None:
+        vw = _safe_int(v.get("views"))
+        b["views_count"] += 1
+        b["total_views"] += vw
+        b["_views"].append(vw)
+    if v.get("engagement_rate") is not None:
+        try:
+            b["_engs"].append(float(v["engagement_rate"]))
+        except (TypeError, ValueError):
+            pass
+
+
+def _attach_publish_methods(niche: str, videos: list[dict[str, Any]]) -> dict[str, Any]:
+    overrides = db.list_video_publish_methods(niche)
     contents = db.list_contents(niche=niche, limit=500)
     by_id: dict[tuple[str, str], str] = {}
     by_url: dict[tuple[str, str], str] = {}
     by_text: dict[tuple[str, str], str] = {}
+    token_entries: list[tuple[str, set[str], str]] = []
 
     for c in contents:
         pr = c.get("publish_results") or {}
@@ -524,6 +571,7 @@ def _attach_publish_methods(niche: str, videos: list[dict[str, Any]]) -> dict[st
             continue
         title_key = _norm_key_text(str(c.get("title_hook") or ""))
         cap_key = _norm_key_text(str(c.get("caption") or ""))
+        toks = _sig_tokens(f"{c.get('title_hook', '')}\n{c.get('caption', '')}")
         for plat, res in pr.items():
             if not isinstance(res, dict) or not res.get("ok"):
                 continue
@@ -538,10 +586,17 @@ def _attach_publish_methods(niche: str, videos: list[dict[str, Any]]) -> dict[st
                 by_text[(plat, title_key)] = method
             if cap_key:
                 by_text[(plat, cap_key)] = method
+            if len(toks) >= 4:
+                token_entries.append((plat, toks, method))
 
     buckets: dict[str, dict[str, Any]] = {
-        "api": {"count": 0, "views_count": 0, "total_views": 0, "avg_views": 0, "total_likes": 0, "avg_likes": 0.0},
-        "manual": {"count": 0, "views_count": 0, "total_views": 0, "avg_views": 0, "total_likes": 0, "avg_likes": 0.0},
+        "api": _new_method_bucket(),
+        "manual": _new_method_bucket(),
+        "untagged": _new_method_bucket(),
+    }
+    by_platform: dict[str, dict[str, dict[str, Any]]] = {
+        p: {"api": _new_method_bucket(), "manual": _new_method_bucket()}
+        for p in ("youtube", "facebook", "instagram")
     }
 
     for v in videos:
@@ -551,31 +606,64 @@ def _attach_publish_methods(niche: str, videos: list[dict[str, Any]]) -> dict[st
         tkey = _norm_key_text(str(v.get("title") or ""))
         ckey = _norm_key_text(str(v.get("caption") or ""))
 
-        method = by_id.get((plat, vid)) or by_url.get((plat, vurl))
-        if not method and tkey:
-            method = by_text.get((plat, tkey))
-        if not method and ckey:
-            method = by_text.get((plat, ckey))
-        if not method and plat == "instagram" and vurl:
-            for (bp, bu), bm in by_url.items():
-                if bp == "instagram" and (vurl in bu or bu in vurl):
-                    method = bm
-                    break
+        method = overrides.get((plat, vid))
+        source = "override" if method else ""
+        if not method:
+            method = by_id.get((plat, vid)) or by_url.get((plat, vurl))
+            if not method and tkey:
+                method = by_text.get((plat, tkey))
+            if not method and ckey:
+                method = by_text.get((plat, ckey))
+            if not method and plat == "instagram" and vurl:
+                for (bp, bu), bm in by_url.items():
+                    if bp == "instagram" and (vurl in bu or bu in vurl):
+                        method = bm
+                        break
+            if not method and token_entries:
+                vtoks = _sig_tokens(f"{v.get('title', '')}\n{v.get('caption', '')}")
+                if len(vtoks) >= 4:
+                    for ep, etoks, em in token_entries:
+                        if ep == plat and len(vtoks & etoks) >= 4:
+                            method = em
+                            break
+            if method:
+                source = "auto"
 
         v["publish_method"] = method or None
-        if method in buckets:
-            b = buckets[method]
-            b["count"] += 1
-            b["total_likes"] += _safe_int(v.get("likes"))
-            if v.get("views") is not None:
-                b["views_count"] += 1
-                b["total_views"] += _safe_int(v.get("views"))
+        v["publish_method_source"] = source or None
+        if method in ("api", "manual"):
+            _accumulate_bucket(buckets[method], v)
+            if plat in by_platform:
+                _accumulate_bucket(by_platform[plat][method], v)
+        else:
+            _accumulate_bucket(buckets["untagged"], v)
 
-    for b in buckets.values():
-        b["avg_views"] = round(b["total_views"] / b["views_count"]) if b["views_count"] > 0 else 0
-        b["avg_likes"] = round(b["total_likes"] / b["count"], 1) if b["count"] > 0 else 0.0
+    return {
+        "api": _finalize_bucket(buckets["api"]),
+        "manual": _finalize_bucket(buckets["manual"]),
+        "untagged": _finalize_bucket(buckets["untagged"]),
+        "by_platform": {
+            plat: {
+                "api": _finalize_bucket(sub["api"]),
+                "manual": _finalize_bucket(sub["manual"]),
+            }
+            for plat, sub in by_platform.items()
+        },
+    }
 
-    return buckets
+
+def recompute_cached_methods(niche: str) -> dict[str, Any] | None:
+    """Recompute API vs Manual stats against the in-memory analytics cache (0 external API calls)."""
+    with _cache_lock:
+        entry = _analytics_cache.get(niche)
+        if not entry:
+            return None
+        ts, data = entry
+        videos = list(data.get("videos") or [])
+        method_comparison = _attach_publish_methods(niche, videos)
+        updated = {**data, "videos": videos, "method_comparison": method_comparison}
+        _analytics_cache[niche] = (ts, updated)
+        return {"method_comparison": method_comparison, "videos": videos}
 
 
 _REPURPOSE_STOPWORDS = {

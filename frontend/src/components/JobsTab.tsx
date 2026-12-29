@@ -5,7 +5,9 @@ import {
   Check,
   Copy,
   Download,
+  ImagePlus,
   Loader2,
+  Plus,
   RotateCcw,
   Save,
   SlidersHorizontal,
@@ -16,7 +18,8 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { api } from "../api";
-import type { ClipMeta, Job, JobLog, JobStatus, RenderOpts } from "../types";
+import type { ClipMeta, Job, JobLog, JobStatus, PhotoPostMeta, RenderOpts } from "../types";
+import { PHOTO_STYLES, PhotoEditorCard } from "./PhotoEditorCard";
 import { TikTokPublishModal } from "./TikTokPublishModal";
 
 const DEFAULT_RENDER_OPTS: RenderOpts = {
@@ -91,7 +94,16 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [ttClip, setTtClip] = useState<ClipMeta | null>(null);
-  const logEndRef = useRef<HTMLDivElement | null>(null);
+  const [showAddClip, setShowAddClip] = useState(false);
+  const [addClipPlanner, setAddClipPlanner] = useState<"auto" | "agy">("auto");
+  const [addClipPrompt, setAddClipPrompt] = useState("");
+  const [addClipBusy, setAddClipBusy] = useState(false);
+  const [showGenPhoto, setShowGenPhoto] = useState(false);
+  const [photoMode, setPhotoMode] = useState<"auto" | "single" | "carousel">("auto");
+  const [photoStyle, setPhotoStyle] = useState("auto");
+  const [photoPrompt, setPhotoPrompt] = useState("");
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const logBoxRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!selectedId) {
@@ -134,7 +146,8 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
   }, [selectedId]);
 
   useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = logBoxRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
   }, [logs.length]);
 
   function updateClipField<K extends keyof ClipMeta>(idx: number, key: K, val: ClipMeta[K]) {
@@ -289,6 +302,74 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
     setTimeout(() => setCopiedId(null), 1800);
   }
 
+  async function handleAddClip() {
+    if (!detail) return;
+    setAddClipBusy(true);
+    setNotice("");
+    try {
+      const res = await api.addJobClip(detail.id, {
+        planner: addClipPlanner,
+        instruction: addClipPrompt.trim(),
+      });
+      setShowAddClip(false);
+      setAddClipPrompt("");
+      if (res.mode === "agy") {
+        setNotice("Job siap menunggu 1 klip tambahan dari AGY (Neon) — ketik /nukil di Mac.");
+      } else {
+        setNotice("Mencari & merender 1 klip tambahan di background...");
+      }
+      onRefresh();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Gagal menambah klip");
+    } finally {
+      setAddClipBusy(false);
+    }
+  }
+
+  async function handleGeneratePhoto() {
+    if (!detail) return;
+    setPhotoBusy(true);
+    setNotice("");
+    try {
+      await api.generateJobPhoto(detail.id, {
+        mode: photoMode,
+        style: photoStyle,
+        instruction: photoPrompt.trim(),
+      });
+      setShowGenPhoto(false);
+      setPhotoPrompt("");
+      setNotice("Menganalisa & membuat konten foto di background...");
+      onRefresh();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Gagal generate konten foto");
+    } finally {
+      setPhotoBusy(false);
+    }
+  }
+
+  async function handleRerenderPhoto(photoId: string, updated: PhotoPostMeta) {
+    if (!detail) return;
+    const res = await api.rerenderJobPhoto(detail.id, photoId, updated);
+    if (res.job) {
+      setDetail((prev) => (prev ? { ...prev, ...res.job, logs: prev.logs } : res.job));
+    }
+    onRefresh();
+  }
+
+  async function handleSavePhotoToContent(photoId: string) {
+    if (!detail) return;
+    try {
+      const res = await api.saveFromJob(detail.id, undefined, photoId);
+      setNotice(`Konten foto ${photoId} tersimpan di tab Content.`);
+      onRefresh();
+      if (res.saved[0]?.id) {
+        onSavedContent?.();
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Gagal menyimpan foto ke Content");
+    }
+  }
+
   return (
     <div className="grid gap-6 lg:grid-cols-12">
       {/* Left: Job list */}
@@ -380,6 +461,30 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
                       Stop
                     </button>
                   )}
+                  {detail.workdir && detail.status !== "running" && detail.status !== "uploading" && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddClip((v) => !v);
+                          setShowGenPhoto(false);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#08E8F8]/40 bg-[#08E8F8]/10 px-3 py-2 text-xs font-bold text-[#3EEFFF] hover:bg-[#08E8F8]/20"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> Tambah Klip
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowGenPhoto((v) => !v);
+                          setShowAddClip(false);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-fuchsia-400/40 bg-fuchsia-500/15 px-3 py-2 text-xs font-bold text-fuchsia-200 hover:bg-fuchsia-500/25"
+                      >
+                        <ImagePlus className="h-3.5 w-3.5" /> Generate Foto
+                      </button>
+                    </>
+                  )}
                   {(detail.status === "failed" || detail.status === "stopped" || detail.status === "review" || detail.status === "done") && (
                     <button
                       type="button"
@@ -442,6 +547,81 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
               {notice && (
                 <div className="mt-3 rounded-xl border border-[#08E8F8]/35 bg-[#08E8F8]/10 px-3 py-2 text-xs text-[#3EEFFF]">
                   {notice}
+                </div>
+              )}
+
+              {showAddClip && (
+                <div className="mt-3 space-y-2.5 rounded-2xl border border-[#08E8F8]/35 bg-[#121926] p-3.5">
+                  <p className="text-xs font-bold text-[#3EEFFF]">Tambah 1 Klip Video Baru (tanpa download ulang)</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={addClipPlanner}
+                      onChange={(e) => setAddClipPlanner(e.target.value as "auto" | "agy")}
+                      className="rounded-lg border border-white/15 bg-[#182235] px-2.5 py-1.5 text-xs text-[#F8FAFC]"
+                    >
+                      <option value="auto">Auto LLM (NBytes / KoboiLLM)</option>
+                      <option value="agy">Kurasi AGY (Neon)</option>
+                    </select>
+                    <input
+                      value={addClipPrompt}
+                      onChange={(e) => setAddClipPrompt(e.target.value)}
+                      placeholder="Instruksi opsional (mis: cari bagian bahas gaji / clutch ronde 2)"
+                      className="min-w-[200px] flex-1 rounded-lg border border-white/15 bg-[#182235] px-3 py-1.5 text-xs text-[#F8FAFC]"
+                    />
+                    <button
+                      type="button"
+                      disabled={addClipBusy}
+                      onClick={handleAddClip}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#08E8F8] px-3.5 py-1.5 text-xs font-extrabold text-[#0B111E] disabled:opacity-60"
+                    >
+                      {addClipBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                      Proses
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {showGenPhoto && (
+                <div className="mt-3 space-y-2.5 rounded-2xl border border-fuchsia-400/35 bg-[#121926] p-3.5">
+                  <p className="text-xs font-bold text-fuchsia-200">Generate Konten Foto (4:5 · FB / IG / TikTok)</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={photoMode}
+                      onChange={(e) => setPhotoMode(e.target.value as "auto" | "single" | "carousel")}
+                      className="rounded-lg border border-white/15 bg-[#182235] px-2.5 py-1.5 text-xs text-[#F8FAFC]"
+                    >
+                      <option value="auto">Auto Analisa (Skip jika kurang cocok)</option>
+                      <option value="single">Paksa Single Photo</option>
+                      <option value="carousel">Paksa Carousel (4–5 Slide)</option>
+                    </select>
+                    <select
+                      value={photoStyle}
+                      onChange={(e) => setPhotoStyle(e.target.value)}
+                      className="rounded-lg border border-white/15 bg-[#182235] px-2.5 py-1.5 text-xs text-[#F8FAFC]"
+                    >
+                      <option value="auto">Gaya: Auto Terbaik</option>
+                      {PHOTO_STYLES.map((st) => (
+                        <option key={st.value} value={st.value}>
+                          {st.label} ({st.group})
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      value={photoPrompt}
+                      onChange={(e) => setPhotoPrompt(e.target.value)}
+                      placeholder="Instruksi opsional (mis: fokus quote soal disiplin)"
+                      className="min-w-[200px] flex-1 rounded-lg border border-white/15 bg-[#182235] px-3 py-1.5 text-xs text-[#F8FAFC]"
+                    />
+                    <button
+                      type="button"
+                      disabled={photoBusy}
+                      onClick={handleGeneratePhoto}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-fuchsia-500 px-3.5 py-1.5 text-xs font-extrabold text-white disabled:opacity-60"
+                    >
+                      {photoBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImagePlus className="h-3.5 w-3.5" />}
+                      Generate
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -798,12 +978,60 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
               </div>
             )}
 
+            {/* Photo Posts (Single / Carousel) */}
+            {((detail.photos && detail.photos.length > 0) ||
+              (detail.photo_analysis && detail.photo_analysis.reason)) && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-sm font-bold text-[#F8FAFC]">
+                    Konten Foto (Single / Carousel) ({(detail.photos || []).length})
+                  </h4>
+                  {detail.photo_analysis?.suitable === false && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPhotoMode("single");
+                        setShowGenPhoto(true);
+                      }}
+                      className="rounded-xl border border-fuchsia-400/40 bg-fuchsia-500/15 px-3 py-1.5 text-xs font-bold text-fuchsia-200 hover:bg-fuchsia-500/25"
+                    >
+                      Tetap Generate Foto
+                    </button>
+                  )}
+                </div>
+
+                {detail.photo_analysis?.suitable === false &&
+                  (!detail.photos || detail.photos.length === 0) && (
+                    <div className="rounded-2xl border border-white/10 bg-[#182235] px-4 py-3 text-xs text-[#CBD5E1]">
+                      <span className="font-bold text-amber-300">Konten foto di-skip otomatis:</span>{" "}
+                      {detail.photo_analysis.reason}
+                    </div>
+                  )}
+
+                {(detail.photos || []).map((ph) => {
+                  const savedId = savedContentMap?.get(`${detail.id}:${ph.id}`);
+                  return (
+                    <PhotoEditorCard
+                      key={ph.id}
+                      photo={ph}
+                      fileBaseUrl={`/api/jobs/${detail.id}/files`}
+                      zipUrl={`/api/jobs/${detail.id}/photos/${ph.id}/download-zip`}
+                      savedContentId={savedId}
+                      onSaveToContent={() => handleSavePhotoToContent(ph.id)}
+                      onOpenContent={(cid) => onSavedContent?.(cid)}
+                      onRerender={(upd) => handleRerenderPhoto(ph.id, upd)}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
             {/* Live SSE Log Terminal */}
             <div className="rounded-3xl border border-white/10 bg-[#0D131E] p-4">
               <p className="mb-2 text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
                 Live Pipeline Log
               </p>
-              <div className="max-h-64 overflow-y-auto rounded-xl bg-[#090D15] p-3 font-mono text-xs leading-relaxed">
+              <div ref={logBoxRef} className="max-h-64 overflow-y-auto rounded-xl bg-[#090D15] p-3 font-mono text-xs leading-relaxed">
                 {logs.length === 0 ? (
                   <p className="text-[#64748B]">Menunggu log...</p>
                 ) : (
@@ -823,7 +1051,6 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
                     </div>
                   ))
                 )}
-                <div ref={logEndRef} />
               </div>
             </div>
           </>

@@ -85,7 +85,7 @@ def _extract_tt_error(resp: httpx.Response) -> str:
     return resp.text[:300] or f"HTTP {resp.status_code}"
 
 
-def build_auth_url(niche: str, return_to: str = "/?tab=settings") -> str:
+def build_auth_url(niche: str, return_to: str = "/settings") -> str:
     if niche not in ("podcast", "gaming"):
         raise ValueError("Niche harus podcast atau gaming.")
     if not is_configured():
@@ -98,7 +98,7 @@ def build_auth_url(niche: str, return_to: str = "/?tab=settings") -> str:
         _oauth_states[state] = {
             "niche": niche,
             "code_verifier": verifier,
-            "return_to": return_to or "/?tab=settings",
+            "return_to": return_to or "/settings",
             "created_at": time.time(),
         }
 
@@ -143,7 +143,7 @@ def exchange_code(code: str, state: str) -> dict[str, Any]:
 
     niche = str(entry["niche"])
     code_verifier = str(entry["code_verifier"])
-    return_to = str(entry.get("return_to") or "/?tab=settings")
+    return_to = str(entry.get("return_to") or "/settings")
 
     form = {
         "client_key": settings.tiktok_client_key.strip(),

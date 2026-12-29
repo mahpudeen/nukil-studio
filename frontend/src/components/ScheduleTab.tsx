@@ -232,6 +232,16 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
                         {item.status}
                       </span>
 
+                      {item.media_type === "carousel" ? (
+                        <span className="rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-[10px] font-extrabold text-fuchsia-200 uppercase">
+                          CAROUSEL
+                        </span>
+                      ) : item.media_type === "photo" ? (
+                        <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-[10px] font-extrabold text-violet-200 uppercase">
+                          PHOTO
+                        </span>
+                      ) : null}
+
                       {overdue && (
                         <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-300">
                           <AlertTriangle className="h-3 w-3" /> Lewat jadwal
@@ -257,7 +267,11 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
                         ? `Jadwal: ${formatWib(item.scheduled_at)}`
                         : `Dipublish: ${formatWib(item.published_at || item.updated_at)}`}
                       {" · "}
-                      {item.duration}s
+                      {item.media_type === "carousel"
+                        ? `${item.clip?.files?.length || item.clip?.slides?.length || 1} slide`
+                        : item.media_type === "photo"
+                        ? "1 foto"
+                        : `${item.duration}s`}
                     </p>
 
                     {item.error && (

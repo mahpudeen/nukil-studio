@@ -516,3 +516,250 @@ Balas HANYA JSON valid dengan struktur persis ini (Bahasa Indonesia):
     if not isinstance(parsed, dict):
         raise RuntimeError("Output analisa AI tidak valid.")
     return parsed, tokens, model
+
+
+def pick_clips_and_photo(
+    niche: str,
+    segments_text: str,
+    video_title: str,
+    creator_name: str,
+    max_clips: int = 2,
+    use_cold_open: bool = True,
+) -> tuple[list[dict[str, Any]], dict[str, Any], int, str]:
+    """Select video clips AND evaluate whether this video suits a single/carousel photo post in 1 LLM call."""
+    brand_tag = "#nukilpodcast" if niche == "podcast" else "#nukilgaming"
+    layout_default = "face" if niche == "podcast" else "split"
+
+    system_prompt = (
+        "Kamu adalah editor senior konten short-form & editorial feed Indonesia "
+        "(YouTube Shorts, Reels, TikTok, FB/IG Feed Photo). "
+        "Dalam 1 respons JSON valid, pilih klip video A+ SEKALIGUS nilai apakah video ini cocok "
+        "dijadikan konten foto (Single atau Carousel)."
+    )
+    user_prompt = f"""
+Niche: Nukil {niche.title()}
+Judul Sumber: {video_title}
+Kreator: {creator_name}
+Target Jumlah Klip Video: 1 sampai {max_clips} klip terbaik yang tidak tumpang tindih.
+
+ATURAN KLIP VIDEO (Retention v2):
+1. Durasi ideal 20-38 detik (maks 55 detik hanya jika tensi terus naik).
+2. "headline" (huruf besar, maks 38 karakter) ANTI-SPOILER.
+3. "title_hook" & "alt_title_hook" <= 88 karakter, anti-spoiler.
+4. "pinned_comment": 1 kalimat pemicu debat A vs B.
+5. "caption": singkat relatable diakhiri pertanyaan komentar. JANGAN tulis Sc: atau @handle.
+6. "hashtags": 3-4 tag relevan huruf kecil termasuk "{brand_tag}" (TANPA #fyp, #shorts, #reels).
+7. {"Opsional isi hook_start & hook_end (1.5-2.2 detik di dalam start..end); jika tidak perlu isi null." if use_cold_open else "Set hook_start: null dan hook_end: null."}
+
+ATURAN ANALISA KONTEN FOTO (JANGAN MEMAKSA!):
+- Nilai jujur apakah isi transkrip kuat dibaca sebagai foto 4:5 (FB/IG/TikTok Photo).
+- Jika momen hanya kuat karena intonasi/aksi cepat video/audio tanpa poin/quote/kronologi tajam:
+  set "suitable": false, "mode": "none", "photo_post": null, tulis alasan singkat di "reason".
+- Jika cocok 1 gambar tajam ("mode": "single"): pilih style "hot_take", "news", "quote", "versus", atau "reaction" (1 slide; untuk "versus" boleh isi "ts2").
+- Jika cocok 4-5 slide swipeable ("mode": "carousel"): pilih style "story", "listicle", atau "qa" (4-5 slide dengan timestamp "ts" BERBEDA sesuai kalimat aslinya).
+- Setiap "ts" WAJIB angka detik absolut yang benar-benar ada di transkrip.
+- "headline" tiap slide <= 52 char, "highlight" 1-3 kata PERSIS dari headline, "body" <= 110 char.
+- "photo_post.hashtags": 3-4 tag base huruf kecil termasuk "{brand_tag}" (TANPA #fyp, #shorts, #reels).
+
+Balas HANYA JSON object valid dengan struktur:
+{{
+  "clips": [
+    {{
+      "id": "clip01",
+      "start": 125.0,
+      "end": 156.0,
+      "hook_start": null,
+      "hook_end": null,
+      "headline": "TERNYATA INI ALASANNYA?!",
+      "title_hook": "Judul singkat anti-spoiler",
+      "alt_title_hook": "Judul alternatif B",
+      "pinned_comment": "Tim A atau tim B?",
+      "caption": "Hook singkat. Menurut kalian gimana?",
+      "hashtags": ["{brand_tag}", "#topik1", "#topik2"],
+      "layout": "{layout_default}",
+      "reason": "Alasan singkat"
+    }}
+  ],
+  "photo_analysis": {{
+    "suitable": true,
+    "mode": "single",
+    "style": "hot_take",
+    "reason": "Alasan kenapa cocok jadi single/carousel (atau kenapa di-skip)",
+    "photo_post": {{
+      "title_hook": "Judul feed <= 85 karakter",
+      "caption": "Caption singkat diakhiri pertanyaan debat?",
+      "pinned_comment": "Setuju atau nggak?",
+      "hashtags": ["{brand_tag}", "#topik1", "#topik2"],
+      "speaker": "{creator_name}",
+      "slides": [
+        {{
+          "ts": 130.0,
+          "ts2": null,
+          "badge": "HOT TAKE",
+          "headline": "KUTIPAN ATAU FAKTA TAJAM?",
+          "highlight": "TAJAM",
+          "body": "Konteks singkat 1 kalimat.",
+          "speaker": "{creator_name}"
+        }}
+      ]
+    }}
+  }}
+}}
+
+Transkrip kandidat (timestamp detik absolut):
+{segments_text[:18000]}
+""".strip()
+
+    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=4096, temperature=0.35)
+    if not isinstance(parsed, dict):
+        raise RuntimeError("Output LLM bukan object clips+photo valid.")
+    raw_clips = parsed.get("clips")
+    if not isinstance(raw_clips, list) or not raw_clips:
+        raise RuntimeError("Output LLM tidak berisi array klip valid.")
+    analysis = parsed.get("photo_analysis")
+    if not isinstance(analysis, dict):
+        analysis = {"suitable": False, "mode": "none", "style": "", "reason": "Analisa foto kosong.", "photo_post": None}
+    return raw_clips[:max_clips], analysis, tokens, model
+
+
+def plan_photo_post(
+    niche: str,
+    segments_text: str,
+    video_title: str,
+    creator_name: str,
+    mode_pref: str = "auto",
+    style_pref: str = "auto",
+    instruction: str = "",
+) -> tuple[dict[str, Any], int, str]:
+    """Plan a standalone single or carousel editorial photo post from an existing transcript."""
+    brand_tag = "#nukilpodcast" if niche == "podcast" else "#nukilgaming"
+    mode_rule = (
+        'Nilai jujur: pilih "single", "carousel", atau "none" (jika memang kurang cocok jadi foto).'
+        if mode_pref == "auto"
+        else f'User meminta mode "{mode_pref}". Set "suitable": true, "mode": "{mode_pref}".'
+    )
+    style_rule = (
+        "Pilih style paling kuat: single (hot_take/news/quote/versus/reaction) atau carousel (story/listicle/qa)."
+        if style_pref == "auto"
+        else f'Gunakan style "{style_pref}".'
+    )
+    extra = f'\nInstruksi tambahan user: "{instruction.strip()}"' if instruction.strip() else ""
+
+    system_prompt = (
+        "Kamu adalah art director & editor konten foto viral Indonesia (Facebook Feed, IG Feed/Carousel, TikTok Photo). "
+        "Balas HANYA object JSON valid."
+    )
+    user_prompt = f"""
+Niche: Nukil {niche.title()}
+Judul Sumber: {video_title}
+Kreator: {creator_name}
+{mode_rule}
+{style_rule}{extra}
+
+Aturan WAJIB:
+1. "ts" tiap slide WAJIB angka detik absolut yang ada di transkrip (jangan mengarang timestamp).
+2. Jika mode "single": buat tepat 1 slide (untuk style "versus", isi juga "ts2" dengan detik berbeda untuk panel ke-2).
+3. Jika mode "carousel": buat 4-5 slide dengan "ts" BERBEDA sesuai kalimat tiap slide.
+4. "headline" <= 52 karakter, punchy anti-spoiler; "highlight": 1-3 kata yang PERSIS ada di headline; "body" <= 110 karakter (boleh kosong untuk cover jika ingin bersih).
+5. "caption": relatable, akhiri dengan pertanyaan debat A vs B. JANGAN tulis baris Sc: atau @handle.
+6. "hashtags": 3-4 tag base huruf kecil termasuk "{brand_tag}" (TANPA #fyp, #shorts, #reels).
+
+Format JSON:
+{{
+  "suitable": true,
+  "mode": "single",
+  "style": "hot_take",
+  "reason": "Alasan singkat pemilihan format",
+  "photo_post": {{
+    "title_hook": "Judul feed <= 85 karakter",
+    "caption": "Caption singkat diakhiri pertanyaan?",
+    "pinned_comment": "Kalian setuju atau nggak?",
+    "hashtags": ["{brand_tag}", "#topik1", "#topik2"],
+    "speaker": "{creator_name}",
+    "slides": [
+      {{
+        "ts": 130.0,
+        "ts2": null,
+        "badge": "HOT TAKE",
+        "headline": "PERNYATAAN TAJAM YANG BIKIN KOMEN",
+        "highlight": "TAJAM",
+        "body": "Konteks singkat 1 kalimat.",
+        "speaker": "{creator_name}"
+      }}
+    ]
+  }}
+}}
+
+Transkrip kandidat (timestamp detik absolut):
+{segments_text[:18000]}
+""".strip()
+
+    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=3072, temperature=0.35)
+    if not isinstance(parsed, dict):
+        raise RuntimeError("Output analisa foto tidak valid.")
+    return parsed, tokens, model
+
+
+def pick_extra_clip(
+    niche: str,
+    segments_text: str,
+    video_title: str,
+    creator_name: str,
+    existing_clips: list[dict[str, Any]],
+    use_cold_open: bool = True,
+    instruction: str = "",
+) -> tuple[dict[str, Any], int, str]:
+    """Pick 1 NEW non-overlapping video clip from an existing job transcript."""
+    brand_tag = "#nukilpodcast" if niche == "podcast" else "#nukilgaming"
+    layout_default = "face" if niche == "podcast" else "split"
+    existing_lines = [
+        f"- {c.get('id')}: {c.get('start')}s - {c.get('end')}s ({c.get('title_hook') or c.get('headline') or ''})"
+        for c in existing_clips
+    ]
+    existing_block = "\n".join(existing_lines) if existing_lines else "(belum ada)"
+    extra = f'\nInstruksi tambahan user: "{instruction.strip()}"' if instruction.strip() else ""
+
+    system_prompt = (
+        "Kamu adalah editor senior video pendek viral Indonesia. "
+        "Pilih tepat 1 momen BARU yang TIDAK tumpang tindih dengan klip yang sudah ada. "
+        "Balas HANYA 1 object JSON valid."
+    )
+    user_prompt = f"""
+Niche: Nukil {niche.title()}
+Judul Sumber: {video_title}
+Kreator: {creator_name}
+Klip yang SUDAH ADA (WAJIB DIHINDARI agar tidak tumpang tindih):
+{existing_block}{extra}
+
+Aturan Retention v2:
+1. Durasi ideal 20-38 detik (maks 55 detik jika tensi terus naik).
+2. "start" dan "end" WAJIB di dalam rentang transkrip dan TIDAK overlap dengan klip existing di atas.
+3. "headline" (huruf besar, <= 38 karakter) & "title_hook"/"alt_title_hook" (<= 88 karakter) ANTI-SPOILER.
+4. "caption" singkat relatable diakhiri pertanyaan debat (TANPA Sc:/@handle).
+5. "hashtags": 3-4 tag base huruf kecil termasuk "{brand_tag}" (TANPA #fyp, #shorts, #reels).
+6. {"Opsional hook_start & hook_end (1.5-2.2s di dalam start..end); null bila tidak perlu." if use_cold_open else "Set hook_start: null dan hook_end: null."}
+
+Format JSON object:
+{{
+  "start": 210.0,
+  "end": 242.0,
+  "hook_start": null,
+  "hook_end": null,
+  "headline": "MOMEN BARU YANG BIKIN PENASARAN?",
+  "title_hook": "Judul singkat anti-spoiler",
+  "alt_title_hook": "Judul alternatif B",
+  "pinned_comment": "Kalian tim A atau B?",
+  "caption": "Hook singkat. Menurut kalian gimana?",
+  "hashtags": ["{brand_tag}", "#topik1", "#topik2"],
+  "layout": "{layout_default}",
+  "reason": "Alasan singkat kenapa momen baru ini kuat"
+}}
+
+Transkrip kandidat (timestamp detik absolut):
+{segments_text[:18000]}
+""".strip()
+
+    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=2048, temperature=0.4)
+    if not isinstance(parsed, dict) or "start" not in parsed or "end" not in parsed:
+        raise RuntimeError("Output LLM untuk klip tambahan tidak valid.")
+    return parsed, tokens, model

@@ -1,14 +1,18 @@
 import type {
   AnalyticsInsightRecord,
+  AnalyticsMethodComparison,
   AnalyticsResponse,
   ClipMeta,
   ContentItem,
   CreatorItem,
+  DashboardSummary,
   HealthInfo,
   Job,
   Niche,
+  PhotoPostMeta,
   PlatformTarget,
   ScanItem,
+  ScanResponse,
   ScheduleConfig,
   SocialStatusResponse,
   TikTokCreatorInfo,
@@ -50,7 +54,10 @@ export const api = {
   health: () => req<HealthInfo>("/api/health"),
 
   scan: (niche: Niche, days = 2) =>
-    req<{ niche: Niche; days: number; items: ScanItem[] }>(`/api/scan?niche=${niche}&days=${days}&limit=20`),
+    req<ScanResponse>(`/api/scan?niche=${niche}&days=${days}&limit=20`),
+
+  getLatestScan: (niche: Niche) =>
+    req<ScanResponse>(`/api/scan/latest?niche=${niche}`),
 
   listJobs: () => req<{ items: Job[] }>("/api/jobs"),
 
@@ -65,6 +72,7 @@ export const api = {
     max_clips: number;
     cold_open: boolean;
     planner?: "auto" | "agy";
+    analyze_photo?: boolean;
   }) =>
     req<Job>("/api/jobs", {
       method: "POST",
@@ -105,6 +113,36 @@ export const api = {
     }),
 
   cleanupJob: (id: string) => req<{ ok: boolean; freed_mb: number }>(`/api/jobs/${id}/cleanup`, { method: "POST" }),
+
+  generateJobPhoto: (
+    jobId: string,
+    body: { mode: "auto" | "single" | "carousel"; style: string; instruction?: string }
+  ) =>
+    req<{ started: boolean; job_id: string }>(`/api/jobs/${jobId}/photos/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  rerenderJobPhoto: (jobId: string, photoId: string, photo: PhotoPostMeta) =>
+    req<{ ok: boolean; photo: PhotoPostMeta; job: Job }>(
+      `/api/jobs/${jobId}/photos/${photoId}/rerender`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ photo }),
+      }
+    ),
+
+  addJobClip: (jobId: string, body: { planner: "auto" | "agy"; instruction?: string }) =>
+    req<{ started?: boolean; mode: "auto" | "agy"; job?: Job }>(
+      `/api/jobs/${jobId}/clips/add`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
 
   listSchedules: () => req<{ items: ScheduleConfig[] }>("/api/schedules"),
 
@@ -198,11 +236,13 @@ export const api = {
     return req<{ items: ContentItem[] }>(`/api/contents${tail}`);
   },
 
-  saveFromJob: (jobId: string, clipId?: string) =>
+  saveFromJob: (jobId: string, clipId?: string, photoId?: string) =>
     req<{ saved: ContentItem[]; count: number }>(`/api/contents/from-job/${jobId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(clipId ? { clip_id: clipId } : {}),
+      body: JSON.stringify(
+        photoId ? { photo_id: photoId } : clipId ? { clip_id: clipId } : {}
+      ),
     }),
 
   getContent: (contentId: string) => req<ContentItem>(`/api/contents/${contentId}`),
@@ -286,6 +326,16 @@ export const api = {
       }
     ),
 
+  rerenderContentPhoto: (contentId: string, photo: PhotoPostMeta) =>
+    req<{ ok: boolean; photo: PhotoPostMeta; content: ContentItem }>(
+      `/api/contents/${contentId}/rerender-photo`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ photo }),
+      }
+    ),
+
   deleteContent: (contentId: string) =>
     req<{ deleted: boolean }>(`/api/contents/${contentId}`, { method: "DELETE" }),
 
@@ -319,6 +369,27 @@ export const api = {
 
   getAnalytics: (niche: Niche, force = false) =>
     req<AnalyticsResponse>(`/api/analytics?niche=${niche}&force=${force ? "true" : "false"}`),
+
+  setAnalyticsVideoMethod: (body: {
+    niche: Niche;
+    platform: "youtube" | "facebook" | "instagram";
+    video_id: string;
+    method: "api" | "manual" | "";
+  }) =>
+    req<{
+      ok: boolean;
+      niche: Niche;
+      platform: string;
+      video_id: string;
+      method: string;
+      method_comparison: AnalyticsMethodComparison | null;
+    }>("/api/analytics/video-method", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  getDashboard: () => req<DashboardSummary>("/api/dashboard"),
 
   runAnalyticsInsight: (niche: Niche) =>
     req<AnalyticsInsightRecord & { ok: boolean }>(`/api/analytics/ai-insight?niche=${niche}`, {

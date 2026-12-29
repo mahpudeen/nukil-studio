@@ -142,6 +142,22 @@ def init_db() -> None:
                 tokens_used INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS scan_cache (
+                niche TEXT PRIMARY KEY,
+                days INTEGER NOT NULL DEFAULT 2,
+                items_json TEXT NOT NULL DEFAULT '[]',
+                scanned_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS video_publish_methods (
+                niche TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                video_id TEXT NOT NULL,
+                method TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (niche, platform, video_id)
+            );
             """
         )
         # Seed default disabled weekend schedules
@@ -149,6 +165,15 @@ def init_db() -> None:
             conn.execute("ALTER TABLE schedules ADD COLUMN planner TEXT NOT NULL DEFAULT 'auto'")
         except sqlite3.OperationalError:
             pass
+        for ddl in (
+            "ALTER TABLE jobs ADD COLUMN photos_json TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE jobs ADD COLUMN photo_analysis_json TEXT NOT NULL DEFAULT '{}'",
+            "ALTER TABLE contents ADD COLUMN media_type TEXT NOT NULL DEFAULT 'video'",
+        ):
+            try:
+                conn.execute(ddl)
+            except sqlite3.OperationalError:
+                pass
         conn.execute(
             """
             INSERT OR IGNORE INTO schedules (niche, enabled, days, hour, minute, auto_upload, max_clips)
@@ -174,6 +199,14 @@ def _row_to_job(row: sqlite3.Row) -> dict[str, Any]:
         d["clips"] = json.loads(d.pop("result_json") or "[]")
     except json.JSONDecodeError:
         d["clips"] = []
+    try:
+        d["photos"] = json.loads(d.pop("photos_json", "[]") or "[]")
+    except json.JSONDecodeError:
+        d["photos"] = []
+    try:
+        d["photo_analysis"] = json.loads(d.pop("photo_analysis_json", "{}") or "{}")
+    except json.JSONDecodeError:
+        d["photo_analysis"] = {}
     return d
 
 
@@ -238,6 +271,10 @@ def update_job(job_id: str, **fields: Any) -> dict[str, Any] | None:
             mapped["options_json"] = json.dumps(v)
         elif k == "clips":
             mapped["result_json"] = json.dumps(v, ensure_ascii=False)
+        elif k == "photos":
+            mapped["photos_json"] = json.dumps(v, ensure_ascii=False)
+        elif k == "photo_analysis":
+            mapped["photo_analysis_json"] = json.dumps(v, ensure_ascii=False)
         else:
             mapped[k] = v
     mapped["updated_at"] = now_iso()
@@ -388,6 +425,7 @@ def _row_to_content(row: sqlite3.Row) -> dict[str, Any]:
             d[dst] = json.loads(raw) if raw else default
         except json.JSONDecodeError:
             d[dst] = default
+    d["media_type"] = str(d.get("media_type") or "video")
     return d
 
 
@@ -398,19 +436,29 @@ def upsert_content_from_clip(job: dict[str, Any], clip: dict[str, Any]) -> dict[
     workdir = str(job.get("workdir") or "")
     ts = now_iso()
     hashtags = list(clip.get("hashtags") or [])
+    media_type = str(clip.get("media_type") or "video")
+    if media_type not in ("video", "photo", "carousel"):
+        media_type = "video"
+    default_platforms = (
+        ["facebook", "instagram"]
+        if media_type in ("photo", "carousel")
+        else ["youtube", "facebook"]
+    )
+    default_file = f"{clip_id}_01.jpg" if media_type in ("photo", "carousel") else f"{clip_id}.mp4"
     clip_fields = (
         str(clip.get("title_hook") or clip.get("headline") or clip_id).strip(),
         str(clip.get("headline") or "").strip(),
         str(clip.get("caption") or "").strip(),
         json.dumps(hashtags, ensure_ascii=False),
-        str(clip.get("file") or f"{clip_id}.mp4"),
+        str(clip.get("file") or default_file),
         str(clip.get("thumb") or ""),
         float(clip.get("duration") or 0),
-        str(clip.get("layout") or ("face" if niche == "podcast" else "split")),
+        str(clip.get("layout") or clip.get("style") or ("face" if niche == "podcast" else "split")),
         workdir,
         str(clip.get("source_url") or job.get("source_url") or ""),
         str(clip.get("creator_slug") or job.get("creator_slug") or ""),
         str(clip.get("creator_name") or ""),
+        media_type,
         json.dumps(clip, ensure_ascii=False),
         ts,
     )
@@ -426,7 +474,7 @@ def upsert_content_from_clip(job: dict[str, Any], clip: dict[str, Any]) -> dict[
                 SET title_hook = ?, headline = ?, caption = ?, hashtags_json = ?,
                     file = ?, thumb = ?, duration = ?, layout = ?, workdir = ?,
                     source_url = ?, creator_slug = ?, creator_name = ?,
-                    clip_json = ?, updated_at = ?
+                    media_type = ?, clip_json = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (*clip_fields, existing["id"]),
@@ -442,11 +490,22 @@ def upsert_content_from_clip(job: dict[str, Any], clip: dict[str, Any]) -> dict[
                 file, thumb, duration, layout, workdir,
                 source_url, creator_slug, creator_name,
                 platforms_json, scheduled_at, published_at, publish_results_json,
-                clip_json, error, created_at, updated_at
+                media_type, clip_json, error, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, 'saved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '["youtube","facebook"]', '', '', '{}', ?, '', ?, ?)
+            VALUES (?, ?, ?, ?, 'saved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '{}', ?, ?, '', ?, ?)
             """,
-            (cid, job_id, clip_id, niche, *clip_fields[:-1], ts, ts),
+            (
+                cid,
+                job_id,
+                clip_id,
+                niche,
+                *clip_fields[:12],
+                json.dumps(default_platforms, ensure_ascii=False),
+                media_type,
+                clip_fields[13],
+                ts,
+                ts,
+            ),
         )
         row = conn.execute("SELECT * FROM contents WHERE id = ?", (cid,)).fetchone()
         return _row_to_content(row)
@@ -458,19 +517,21 @@ def sync_content_from_clip(job_id: str, clip: dict[str, Any]) -> dict[str, Any] 
         return None
     with _lock, _connect() as conn:
         existing = conn.execute(
-            "SELECT id FROM contents WHERE job_id = ? AND clip_id = ?",
+            "SELECT id, media_type FROM contents WHERE job_id = ? AND clip_id = ?",
             (job_id, clip_id),
         ).fetchone()
         if not existing:
             return None
         ts = now_iso()
         hashtags = list(clip.get("hashtags") or [])
+        media_type = str(clip.get("media_type") or existing["media_type"] or "video")
+        default_file = f"{clip_id}_01.jpg" if media_type in ("photo", "carousel") else f"{clip_id}.mp4"
         conn.execute(
             """
             UPDATE contents
             SET title_hook = ?, headline = ?, caption = ?, hashtags_json = ?,
                 file = ?, thumb = ?, duration = ?, layout = ?,
-                clip_json = ?, updated_at = ?
+                media_type = ?, clip_json = ?, updated_at = ?
             WHERE id = ?
             """,
             (
@@ -478,10 +539,11 @@ def sync_content_from_clip(job_id: str, clip: dict[str, Any]) -> dict[str, Any] 
                 str(clip.get("headline") or "").strip(),
                 str(clip.get("caption") or "").strip(),
                 json.dumps(hashtags, ensure_ascii=False),
-                str(clip.get("file") or f"{clip_id}.mp4"),
+                str(clip.get("file") or default_file),
                 str(clip.get("thumb") or ""),
                 float(clip.get("duration") or 0),
-                str(clip.get("layout") or "face"),
+                str(clip.get("layout") or clip.get("style") or "face"),
+                media_type,
                 json.dumps(clip, ensure_ascii=False),
                 ts,
                 existing["id"],
@@ -718,3 +780,84 @@ def save_analytics_insight(niche: str, insight: dict[str, Any], model: str, toke
         "tokens_used": int(tokens_used),
         "created_at": ts,
     }
+
+
+def save_scan_cache(niche: str, days: int, items: list[dict[str, Any]]) -> dict[str, Any]:
+    ts = now_iso()
+    payload = json.dumps(items, ensure_ascii=False)
+    with _lock, _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO scan_cache (niche, days, items_json, scanned_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(niche) DO UPDATE SET
+                days = excluded.days,
+                items_json = excluded.items_json,
+                scanned_at = excluded.scanned_at
+            """,
+            (niche, int(days), payload, ts),
+        )
+    return {"niche": niche, "days": int(days), "items": items, "scanned_at": ts}
+
+
+def get_scan_cache(niche: str) -> dict[str, Any] | None:
+    with _lock, _connect() as conn:
+        row = conn.execute("SELECT * FROM scan_cache WHERE niche = ?", (niche,)).fetchone()
+    if not row:
+        return None
+    try:
+        items = json.loads(row["items_json"] or "[]")
+        if not isinstance(items, list):
+            items = []
+    except json.JSONDecodeError:
+        items = []
+    return {
+        "niche": str(row["niche"]),
+        "days": int(row["days"] or 2),
+        "items": items,
+        "scanned_at": str(row["scanned_at"] or ""),
+    }
+
+
+def list_active_job_urls(niche: str) -> list[str]:
+    with _lock, _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT source_url FROM jobs
+            WHERE niche = ? AND status IN ('queued', 'running', 'awaiting_plan', 'review', 'uploading')
+            """,
+            (niche,),
+        ).fetchall()
+    return [str(r["source_url"] or "") for r in rows if r["source_url"]]
+
+
+def set_video_publish_method(niche: str, platform: str, video_id: str, method: str) -> None:
+    vid = str(video_id).strip()
+    plat = str(platform).strip().lower()
+    m = str(method).strip().lower()
+    with _lock, _connect() as conn:
+        if m not in ("api", "manual"):
+            conn.execute(
+                "DELETE FROM video_publish_methods WHERE niche = ? AND platform = ? AND video_id = ?",
+                (niche, plat, vid),
+            )
+            return
+        conn.execute(
+            """
+            INSERT INTO video_publish_methods (niche, platform, video_id, method, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(niche, platform, video_id) DO UPDATE SET
+                method = excluded.method,
+                updated_at = excluded.updated_at
+            """,
+            (niche, plat, vid, m, now_iso()),
+        )
+
+
+def list_video_publish_methods(niche: str) -> dict[tuple[str, str], str]:
+    with _lock, _connect() as conn:
+        rows = conn.execute(
+            "SELECT platform, video_id, method FROM video_publish_methods WHERE niche = ?",
+            (niche,),
+        ).fetchall()
+    return {(str(r["platform"]), str(r["video_id"])): str(r["method"]) for r in rows}

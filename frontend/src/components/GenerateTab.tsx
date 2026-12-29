@@ -1,25 +1,85 @@
-import { useState } from "react";
-import { Loader2, Play, Radar, Sparkles, CheckCircle2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Loader2, Play, Radar, Sparkles, CheckCircle2, Clock } from "lucide-react";
 import { api } from "../api";
 import type { Job, Niche, ScanItem } from "../types";
 
 interface Props {
-  onJobCreated: (job: Job) => void;
+  onJobCreated: (job: Job, opts?: { stayOnTab?: boolean }) => void;
+  onOpenJobs?: () => void;
 }
 
-export function GenerateTab({ onJobCreated }: Props) {
+function formatScannedAt(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  const wib = new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(dt);
+  const diffSec = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 1000));
+  let rel = "baru saja";
+  if (diffSec >= 86400) {
+    rel = `${Math.floor(diffSec / 86400)} hari lalu`;
+  } else if (diffSec >= 3600) {
+    rel = `${Math.floor(diffSec / 3600)} jam lalu`;
+  } else if (diffSec >= 60) {
+    rel = `${Math.floor(diffSec / 60)} menit lalu`;
+  }
+  return `${wib} WIB (${rel})`;
+}
+
+export function GenerateTab({ onJobCreated, onOpenJobs }: Props) {
   const [niche, setNiche] = useState<Niche>("podcast");
   const [url, setUrl] = useState("");
   const [maxClips, setMaxClips] = useState(2);
   const [coldOpen, setColdOpen] = useState(true);
   const [autoUpload, setAutoUpload] = useState(false);
+  const [analyzePhoto, setAnalyzePhoto] = useState(false);
   const [planner, setPlanner] = useState<"auto" | "agy">("auto");
   const [submitting, setSubmitting] = useState(false);
+  const [submittingKey, setSubmittingKey] = useState("");
 
   const [days, setDays] = useState(2);
   const [scanning, setScanning] = useState(false);
+  const [loadingCache, setLoadingCache] = useState(false);
   const [scanItems, setScanItems] = useState<ScanItem[]>([]);
+  const [scannedAt, setScannedAt] = useState("");
+  const [scannedDays, setScannedDays] = useState<number | null>(null);
+  const [queuedNotice, setQueuedNotice] = useState<{
+    jobId: string;
+    title: string;
+    planner: "auto" | "agy";
+  } | null>(null);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingCache(true);
+    setQueuedNotice(null);
+    api
+      .getLatestScan(niche)
+      .then((res) => {
+        if (cancelled) return;
+        const items = res.items || [];
+        setScanItems(items);
+        setScannedAt(res.scanned_at || "");
+        setScannedDays(items.length || res.scanned_at ? res.days : null);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setScanItems([]);
+        setScannedAt("");
+        setScannedDays(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCache(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [niche]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -34,6 +94,7 @@ export function GenerateTab({ onJobCreated }: Props) {
         cold_open: coldOpen,
         auto_upload: autoUpload,
         planner,
+        analyze_photo: analyzePhoto,
       });
       setUrl("");
       onJobCreated(job);
@@ -46,10 +107,13 @@ export function GenerateTab({ onJobCreated }: Props) {
 
   async function handleScan() {
     setError("");
+    setQueuedNotice(null);
     setScanning(true);
     try {
       const res = await api.scan(niche, days);
-      setScanItems(res.items);
+      setScanItems(res.items || []);
+      setScannedAt(res.scanned_at || "");
+      setScannedDays(res.days);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal scan kreator");
     } finally {
@@ -58,8 +122,10 @@ export function GenerateTab({ onJobCreated }: Props) {
   }
 
   async function handlePickScan(item: ScanItem, chosenPlanner: "auto" | "agy") {
+    const key = item.video_id || item.url;
     setError("");
     setSubmitting(true);
+    setSubmittingKey(key);
     try {
       const job = await api.createJob({
         niche,
@@ -70,12 +136,20 @@ export function GenerateTab({ onJobCreated }: Props) {
         cold_open: coldOpen,
         auto_upload: autoUpload,
         planner: chosenPlanner,
+        analyze_photo: analyzePhoto,
       });
-      onJobCreated(job);
+      setScanItems((prev) =>
+        prev.map((it) =>
+          (it.video_id || it.url) === key ? { ...it, in_queue: true } : it
+        )
+      );
+      setQueuedNotice({ jobId: job.id, title: item.title, planner: chosenPlanner });
+      onJobCreated(job, { stayOnTab: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal enqueue video");
     } finally {
       setSubmitting(false);
+      setSubmittingKey("");
     }
   }
 
@@ -94,7 +168,6 @@ export function GenerateTab({ onJobCreated }: Props) {
               type="button"
               onClick={() => {
                 setNiche(n);
-                setScanItems([]);
               }}
               className={`rounded-2xl border px-4 py-3 text-left transition ${
                 active ? "bg-[#182235]" : "border-white/10 bg-[#0D131E] text-[#94A3B8] hover:border-white/25"
@@ -185,6 +258,19 @@ export function GenerateTab({ onJobCreated }: Props) {
             Cold Open Teaser (opsional)
           </label>
 
+          <label
+            className="flex cursor-pointer items-center gap-2"
+            title="AI/AGY otomatis menilai apakah video cocok dibuat foto Single/Carousel; skip otomatis jika kurang cocok"
+          >
+            <input
+              type="checkbox"
+              checked={analyzePhoto}
+              onChange={(e) => setAnalyzePhoto(e.target.checked)}
+              className="h-4 w-4 accent-fuchsia-500"
+            />
+            Analisa Konten Foto
+          </label>
+
           <label className="flex cursor-pointer items-center gap-2">
             <input
               type="checkbox"
@@ -205,8 +291,23 @@ export function GenerateTab({ onJobCreated }: Props) {
               <Radar className="h-4 w-4 text-[#08E8F8]" />
               Scan Kreator Terbaru ({niche === "podcast" ? "Podcast" : "Gaming"})
             </h2>
-            <p className="mt-0.5 text-xs text-[#94A3B8]">
-              Ambil video &amp; stream dari daftar kreator aktif.
+            <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[#94A3B8]">
+              {loadingCache ? (
+                "Memuat hasil scan terakhir..."
+              ) : scannedAt ? (
+                <>
+                  <Clock className="h-3.5 w-3.5 text-[#08E8F8]" />
+                  <span>
+                    Scan terakhir:{" "}
+                    <span className="font-semibold text-[#E2E8F0]">
+                      {formatScannedAt(scannedAt)}
+                    </span>
+                    {scannedDays ? ` · ${scannedDays} hari` : ""} · {scanItems.length} video
+                  </span>
+                </>
+              ) : (
+                "Ambil video & stream dari daftar kreator aktif."
+              )}
             </p>
           </div>
 
@@ -228,16 +329,37 @@ export function GenerateTab({ onJobCreated }: Props) {
               className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-[#121926] px-4 py-2 text-xs font-bold text-[#F8FAFC] hover:border-[#08E8F8] disabled:opacity-60"
             >
               {scanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radar className="h-3.5 w-3.5" />}
-              Scan Sekarang
+              {scannedAt ? "Scan Ulang" : "Scan Sekarang"}
             </button>
           </div>
         </div>
 
+        {queuedNotice && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
+            <span className="min-w-0 flex-1 truncate">
+              Masuk antrean ({queuedNotice.planner === "agy" ? "AGY" : "Auto LLM"}):{" "}
+              <span className="font-bold text-white">&ldquo;{queuedNotice.title}&rdquo;</span>
+            </span>
+            {onOpenJobs && (
+              <button
+                type="button"
+                onClick={onOpenJobs}
+                className="shrink-0 font-bold text-[#08E8F8] hover:underline"
+              >
+                Lihat Jobs &rarr;
+              </button>
+            )}
+          </div>
+        )}
+
         {scanItems.length > 0 && (
           <div className="mt-5 divide-y divide-white/10 overflow-hidden rounded-2xl border border-white/10 bg-[#121926]">
-            {scanItems.map((it) => (
+            {scanItems.map((it) => {
+              const rowKey = it.video_id || it.url;
+              const isRowBusy = submittingKey === rowKey;
+              return (
               <div
-                key={it.video_id || it.url}
+                key={rowKey}
                 className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
               >
                 <div className="min-w-0 flex-1">
@@ -250,6 +372,11 @@ export function GenerateTab({ onJobCreated }: Props) {
                     {it.already_processed && (
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
                         <CheckCircle2 className="h-3 w-3" /> Sudah diklip
+                      </span>
+                    )}
+                    {!it.already_processed && it.in_queue && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-bold text-sky-300">
+                        <Clock className="h-3 w-3" /> Di antrean
                       </span>
                     )}
                   </div>
@@ -265,7 +392,7 @@ export function GenerateTab({ onJobCreated }: Props) {
                     className="rounded-xl px-4 py-2 text-xs font-extrabold text-[#0B111E] transition disabled:opacity-60"
                     style={{ backgroundColor: accent }}
                   >
-                    Klip AGY
+                    {isRowBusy ? "Proses..." : "Klip AGY"}
                   </button>
                   <button
                     type="button"
@@ -278,7 +405,8 @@ export function GenerateTab({ onJobCreated }: Props) {
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

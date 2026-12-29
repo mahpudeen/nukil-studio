@@ -287,7 +287,7 @@ export function SettingsTab({ health, onRefresh, oauthNotice, oauthError }: Prop
 
                     <div className="flex flex-wrap items-center gap-2">
                       <a
-                        href={`/api/tiktok/auth?niche=${niche}&return_to=${encodeURIComponent("/?tab=settings")}`}
+                        href={`/api/tiktok/auth?niche=${niche}&return_to=${encodeURIComponent("/settings")}`}
                         className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-extrabold text-[#0B111E]"
                         style={{ backgroundColor: accent }}
                       >

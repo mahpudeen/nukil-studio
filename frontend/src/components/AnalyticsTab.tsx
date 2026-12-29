@@ -114,6 +114,8 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
   const [error, setError] = useState("");
   const [aiError, setAiError] = useState("");
   const [platformFilter, setPlatformFilter] = useState<PlatformFilter>("all");
+  const [methodFilter, setMethodFilter] = useState<"all" | "api" | "manual" | "untagged">("all");
+  const [taggingId, setTaggingId] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<SortKey>("views");
 
   const load = useCallback(async (target: Niche, force = false) => {
@@ -161,10 +163,50 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
     }
   }
 
+  async function handleToggleMethod(v: AnalyticsVideoItem, next: "api" | "manual") {
+    const key = `${v.platform}:${v.id}`;
+    const value: "api" | "manual" | "" = v.publish_method === next ? "" : next;
+    setTaggingId(key);
+    try {
+      const res = await api.setAnalyticsVideoMethod({
+        niche,
+        platform: v.platform,
+        video_id: v.id,
+        method: value,
+      });
+      setData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          videos: prev.videos.map((item) =>
+            item.platform === v.platform && item.id === v.id
+              ? {
+                  ...item,
+                  publish_method: value || null,
+                  publish_method_source: value ? "override" : null,
+                }
+              : item
+          ),
+          method_comparison: res.method_comparison || prev.method_comparison,
+        };
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal menyimpan metode upload.");
+    } finally {
+      setTaggingId(null);
+    }
+  }
+
   const filteredVideos = useMemo<AnalyticsVideoItem[]>(() => {
     const src = data?.videos ?? [];
-    const list =
+    const byPlat =
       platformFilter === "all" ? src : src.filter((v) => v.platform === platformFilter);
+    const list =
+      methodFilter === "all"
+        ? byPlat
+        : methodFilter === "untagged"
+        ? byPlat.filter((v) => !v.publish_method)
+        : byPlat.filter((v) => v.publish_method === methodFilter);
     return [...list].sort((a, b) => {
       if (sortBy === "views") return (b.views ?? -1) - (a.views ?? -1) || b.likes - a.likes;
       if (sortBy === "likes") return b.likes - a.likes || (b.views ?? -1) - (a.views ?? -1);
@@ -172,7 +214,7 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
         return (b.engagement_rate ?? -1) - (a.engagement_rate ?? -1) || b.likes - a.likes;
       return (b.published_at || "").localeCompare(a.published_at || "");
     });
-  }, [data, platformFilter, sortBy]);
+  }, [data, platformFilter, methodFilter, sortBy]);
 
   const insightRec = data?.last_insight ?? null;
   const insight = insightRec?.insight ?? null;
@@ -614,60 +656,125 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
           )}
 
           {/* API vs Manual Comparison */}
-          {data.method_comparison && (
-            <div className="rounded-2xl border border-white/10 bg-[#182235] p-5">
+          {data.method_comparison && (() => {
+            const mc = data.method_comparison;
+            const apiAvg = mc.api.avg_views;
+            const manAvg = mc.manual.avg_views;
+            let winnerLabel = "";
+            let winnerClass = "";
+            if (mc.api.views_count > 0 && mc.manual.views_count > 0 && apiAvg !== manAvg) {
+              if (manAvg > apiAvg) {
+                const pct = apiAvg > 0 ? Math.round(((manAvg - apiAvg) / apiAvg) * 100) : 100;
+                winnerLabel = `Manual +${pct}% avg views`;
+                winnerClass = "border-amber-400/40 bg-amber-500/15 text-amber-200";
+              } else {
+                const pct = manAvg > 0 ? Math.round(((apiAvg - manAvg) / manAvg) * 100) : 100;
+                winnerLabel = `API +${pct}% avg views`;
+                winnerClass = "border-[#08E8F8]/40 bg-[#08E8F8]/15 text-[#3EEFFF]";
+              }
+            }
+            return (
+            <div className="space-y-4 rounded-2xl border border-white/10 bg-[#182235] p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-extrabold text-[#F8FAFC]">
                     Perbandingan Upload: API vs Manual
                   </h2>
                   <p className="text-[11px] text-[#94A3B8]">
-                    Bandingkan rata-rata views &amp; likes konten hasil upload API otomatis vs upload manual (via tombol Publish Manual di tab Content).
+                    Bandingkan views, median, likes, komentar, dan engagement upload API vs manual. Tag video lama langsung lewat tombol <strong className="text-[#08E8F8]">API</strong> / <strong className="text-amber-300">Manual</strong> di tabel bawah.
                   </p>
                 </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {winnerLabel && (
+                    <span className={`rounded-full border px-3 py-1 text-[11px] font-extrabold ${winnerClass}`}>
+                      {winnerLabel}
+                    </span>
+                  )}
+                  <span className="rounded-full border border-white/10 bg-[#121926] px-2.5 py-1 text-[11px] font-semibold text-[#94A3B8]">
+                    Belum ditandai: {mc.untagged.count}
+                  </span>
+                </div>
               </div>
-              {data.method_comparison.api.count + data.method_comparison.manual.count === 0 ? (
-                <p className="mt-3 rounded-xl border border-dashed border-white/15 bg-[#121926]/50 px-3.5 py-2.5 text-xs text-[#94A3B8]">
-                  Belum ada data terpetakan. Mulai gunakan tombol <strong className="text-emerald-300">Publish Manual</strong> (beserta link posting opsional) atau <strong className="text-[#08E8F8]">Publish Now (API)</strong> di tab Content untuk mulai membandingkan performa.
-                </p>
-              ) : (
-                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {(["api", "manual"] as const).map((m) => {
-                    const b = data.method_comparison![m];
-                    const isApi = m === "api";
-                    return (
-                      <div
-                        key={m}
-                        className={`rounded-xl border p-3.5 ${
-                          isApi
-                            ? "border-[#08E8F8]/30 bg-[#08E8F8]/5"
-                            : "border-amber-400/30 bg-amber-500/5"
-                        }`}
-                      >
-                        <p className={`text-xs font-extrabold uppercase ${isApi ? "text-[#08E8F8]" : "text-amber-300"}`}>
-                          {isApi ? "Upload via API" : "Upload Manual"} · {b.count} konten
-                        </p>
-                        <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
-                          <div>
-                            <p className="text-[10px] text-[#94A3B8]">Total Views</p>
-                            <p className="font-extrabold text-[#F8FAFC]">{fmtNum(b.total_views)}</p>
-                          </div>
-                          <div>
-                            <p className="text-[10px] text-[#94A3B8]">Avg Views</p>
-                            <p className="font-extrabold text-[#F8FAFC]">{fmtNum(b.avg_views)}</p>
-                          </div>
-                          <div>
-                            <p className="text-[10px] text-[#94A3B8]">Avg Likes</p>
-                            <p className="font-extrabold text-[#F8FAFC]">{b.avg_likes}</p>
-                          </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(["api", "manual"] as const).map((m) => {
+                  const b = mc[m];
+                  const isApi = m === "api";
+                  return (
+                    <div
+                      key={m}
+                      className={`rounded-xl border p-4 ${
+                        isApi
+                          ? "border-[#08E8F8]/30 bg-[#08E8F8]/5"
+                          : "border-amber-400/30 bg-amber-500/5"
+                      }`}
+                    >
+                      <p className={`text-xs font-extrabold uppercase ${isApi ? "text-[#08E8F8]" : "text-amber-300"}`}>
+                        {isApi ? "Upload via API" : "Upload Manual"} · {b.count} konten
+                      </p>
+                      <div className="mt-3 grid grid-cols-3 gap-2.5 text-xs sm:grid-cols-5">
+                        <div>
+                          <p className="text-[10px] text-[#94A3B8]">Avg Views</p>
+                          <p className="font-extrabold text-[#F8FAFC]">{fmtNum(b.avg_views)}</p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-[#94A3B8]">Median</p>
+                          <p className="font-extrabold text-[#F8FAFC]">{fmtNum(b.median_views)}</p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-[#94A3B8]">Avg Likes</p>
+                          <p className="font-extrabold text-[#F8FAFC]">{b.avg_likes}</p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-[#94A3B8]">Avg Komen</p>
+                          <p className="font-extrabold text-[#F8FAFC]">{b.avg_comments}</p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-[#94A3B8]">Avg Eng</p>
+                          <p className="font-extrabold text-[#F8FAFC]">{b.avg_engagement_rate}%</p>
                         </div>
                       </div>
-                    );
-                  })}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {mc.by_platform && (
+                <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#121926]/70">
+                  <table className="w-full min-w-[540px] text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-white/10 text-[10px] font-bold tracking-wider text-[#94A3B8] uppercase">
+                        <th className="px-3 py-2">Platform</th>
+                        <th className="px-3 py-2 text-[#08E8F8]">API (Konten · Avg Views · Likes)</th>
+                        <th className="px-3 py-2 text-amber-300">Manual (Konten · Avg Views · Likes)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {(["youtube", "facebook", "instagram"] as const).map((plat) => {
+                        const row = mc.by_platform[plat];
+                        return (
+                          <tr key={plat}>
+                            <td className="px-3 py-2 font-bold text-[#F8FAFC]">{PLATFORM_META[plat].label}</td>
+                            <td className="px-3 py-2 text-[#CBD5E1]">
+                              {row.api.count > 0
+                                ? `${row.api.count} · ${plat === "instagram" ? "—" : fmtNum(row.api.avg_views)} views · ${row.api.avg_likes} likes`
+                                : "—"}
+                            </td>
+                            <td className="px-3 py-2 text-[#CBD5E1]">
+                              {row.manual.count > 0
+                                ? `${row.manual.count} · ${plat === "instagram" ? "—" : fmtNum(row.manual.avg_views)} views · ${row.manual.avg_likes} likes`
+                                : "—"}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {/* Videos Table */}
           <div className="rounded-2xl border border-white/10 bg-[#182235] p-5">
@@ -696,7 +803,17 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
                 ))}
               </div>
 
-              <div className="flex items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  value={methodFilter}
+                  onChange={(e) => setMethodFilter(e.target.value as "all" | "api" | "manual" | "untagged")}
+                  className="rounded-lg border border-white/15 bg-[#121926] px-2.5 py-1.5 text-xs font-bold text-[#F8FAFC] focus:border-[#08E8F8] focus:outline-none"
+                >
+                  <option value="all">Semua Metode</option>
+                  <option value="api">API ({data.method_comparison?.api.count ?? 0})</option>
+                  <option value="manual">Manual ({data.method_comparison?.manual.count ?? 0})</option>
+                  <option value="untagged">Belum Ditandai ({data.method_comparison?.untagged.count ?? 0})</option>
+                </select>
                 <span className="text-[#94A3B8]">Urutkan:</span>
                 <select
                   value={sortBy}
@@ -721,6 +838,7 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
                   <thead>
                     <tr className="border-b border-white/10 text-[10px] font-bold tracking-wider text-[#94A3B8] uppercase">
                       <th className="pb-2.5 pr-3">Konten</th>
+                      <th className="pb-2.5 pr-3">Metode</th>
                       <th className="pb-2.5 pr-3">Upload</th>
                       <th className="pb-2.5 pr-3 text-right">Durasi</th>
                       <th className="pb-2.5 pr-3 text-right">Views</th>
@@ -772,6 +890,36 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
                                   {v.title}
                                 </p>
                               </div>
+                            </div>
+                          </td>
+                          <td className="py-3 pr-3 whitespace-nowrap">
+                            <div className="inline-flex rounded-lg border border-white/10 bg-[#121926] p-0.5">
+                              <button
+                                type="button"
+                                disabled={taggingId === `${v.platform}:${v.id}`}
+                                onClick={() => handleToggleMethod(v, "api")}
+                                className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition ${
+                                  v.publish_method === "api"
+                                    ? "bg-[#08E8F8] text-[#0B111E]"
+                                    : "text-[#94A3B8] hover:text-[#F8FAFC]"
+                                }`}
+                                title="Tandai sebagai upload via API (klik lagi untuk hapus tag)"
+                              >
+                                API
+                              </button>
+                              <button
+                                type="button"
+                                disabled={taggingId === `${v.platform}:${v.id}`}
+                                onClick={() => handleToggleMethod(v, "manual")}
+                                className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition ${
+                                  v.publish_method === "manual"
+                                    ? "bg-amber-400 text-[#0B111E]"
+                                    : "text-[#94A3B8] hover:text-[#F8FAFC]"
+                                }`}
+                                title="Tandai sebagai upload manual (klik lagi untuk hapus tag)"
+                              >
+                                Manual
+                              </button>
                             </div>
                           </td>
                           <td className="py-3 pr-3 whitespace-nowrap text-[#94A3B8]">

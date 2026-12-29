@@ -19,7 +19,8 @@ import {
   XCircle,
 } from "lucide-react";
 import { api } from "../api";
-import type { ClipMeta, ContentItem, ContentStatus, JobLog, PlatformTarget, RenderOpts } from "../types";
+import type { ClipMeta, ContentItem, ContentStatus, JobLog, PhotoPostMeta, PlatformTarget, RenderOpts } from "../types";
+import { PhotoEditorCard } from "./PhotoEditorCard";
 import { TikTokPublishModal } from "./TikTokPublishModal";
 
 const DEFAULT_RENDER_OPTS: RenderOpts = {
@@ -137,7 +138,7 @@ export function ContentTab({
   const [manualUrls, setManualUrls] = useState<Record<string, string>>({});
   const [manualCleanup, setManualCleanup] = useState(true);
   const [manualBusy, setManualBusy] = useState(false);
-  const logEndRef = useRef<HTMLDivElement | null>(null);
+  const logBoxRef = useRef<HTMLDivElement | null>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -240,7 +241,8 @@ export function ContentTab({
   }, [detail?.job_id, detail?.id]);
 
   useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = logBoxRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
   }, [logs.length]);
 
   function togglePlatform(p: PlatformTarget) {
@@ -421,7 +423,16 @@ export function ContentTab({
   async function handleCopyCaption(target: "youtube" | "facebook" | "instagram" | "tiktok") {
     const credit =
       detail?.platform_credits?.[target] || detail?.platform_credits?.youtube || "";
-    const tag = target === "tiktok" ? "#fyp" : target === "youtube" ? "#shorts" : "#reels";
+    const isPhotoItem = detail?.media_type === "photo" || detail?.media_type === "carousel";
+    const tag = isPhotoItem
+      ? target === "tiktok"
+        ? "#fyp"
+        : ""
+      : target === "tiktok"
+      ? "#fyp"
+      : target === "youtube"
+      ? "#shorts"
+      : "#reels";
     const bodyTxt = buildCopyText(caption, hashtagsText, credit, tag);
     const txt =
       target === "youtube" && titleHook.trim()
@@ -430,6 +441,16 @@ export function ContentTab({
     await navigator.clipboard.writeText(txt);
     setCopied(target);
     setTimeout(() => setCopied(""), 1800);
+  }
+
+  async function handleRerenderContentPhoto(updated: PhotoPostMeta) {
+    if (!detail) return;
+    const res = await api.rerenderContentPhoto(detail.id, updated);
+    if (res.content) {
+      setDetail((prev) => (prev ? { ...prev, ...res.content, logs: prev.logs } : res.content));
+      setClipDraft(res.content.clip || null);
+    }
+    onRefresh();
   }
 
   async function handleMarkManualPublished() {
@@ -561,6 +582,15 @@ export function ContentTab({
                       >
                         {item.status}
                       </span>
+                      {item.media_type === "carousel" ? (
+                        <span className="rounded-full bg-fuchsia-500/20 px-1.5 py-0.5 text-[9px] font-extrabold text-fuchsia-200 uppercase">
+                          CAROUSEL
+                        </span>
+                      ) : item.media_type === "photo" ? (
+                        <span className="rounded-full bg-violet-500/20 px-1.5 py-0.5 text-[9px] font-extrabold text-violet-200 uppercase">
+                          PHOTO
+                        </span>
+                      ) : null}
                       <span
                         className="text-[10px] font-extrabold uppercase"
                         style={{ color: item.niche === "podcast" ? "#FFA940" : "#3EEFFF" }}
@@ -572,7 +602,12 @@ export function ContentTab({
                       {item.title_hook || item.headline || item.clip_id}
                     </p>
                     <p className="mt-1 text-[11px] text-[#94A3B8]">
-                      {item.duration}s {iv > 1 ? `· v${iv}` : ""}
+                      {item.media_type === "carousel"
+                        ? `${item.clip?.files?.length || item.clip?.slides?.length || 1} slide`
+                        : item.media_type === "photo"
+                        ? "1 foto"
+                        : `${item.duration}s`}{" "}
+                      {iv > 1 ? `· v${iv}` : ""}
                       {item.status === "scheduled" && item.scheduled_at
                         ? ` · ${formatWibShort(item.scheduled_at)}`
                         : ""}
@@ -607,47 +642,95 @@ export function ContentTab({
               {/* Preview + Publish / Schedule Card */}
               <div className="grid gap-5 rounded-3xl border border-white/10 bg-[#182235] p-5 md:grid-cols-12">
                 <div className="md:col-span-4">
-                  <video
-                    key={`${detail.id}-${ver}`}
-                    controls
-                    preload="metadata"
-                    poster={detail.thumb ? `/api/contents/${detail.id}/files/${detail.thumb}?v=${ver}` : undefined}
-                    src={`/api/contents/${detail.id}/files/${detail.file}?v=${ver}`}
-                    className="aspect-[9/16] w-full rounded-2xl border border-white/10 bg-black object-cover"
-                  />
-                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#94A3B8]">
-                      {detail.clip_id} &middot; {detail.duration}s {ver > 1 ? `· v${ver}` : ""}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <a
-                        href={`/api/contents/${detail.id}/files/${detail.file}?v=${ver}&download=1`}
-                        download={detail.file}
-                        className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#121926] px-2.5 py-1 text-xs font-semibold text-[#CBD5E1] hover:border-white/30"
-                      >
-                        <Download className="h-3.5 w-3.5" /> MP4
-                      </a>
-                      {detail.thumb && (
-                        <a
-                          href={`/api/contents/${detail.id}/files/${detail.thumb}?v=${ver}&download=1`}
-                          download={`${detail.clip_id}_thumb.jpg`}
-                          className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#121926] px-2.5 py-1 text-xs font-semibold text-[#CBD5E1] hover:border-[#FF8A00]/60"
-                          title="Download thumbnail untuk YouTube Shorts"
-                        >
-                          <ImageDown className="h-3.5 w-3.5 text-[#FF8A00]" /> Thumb
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleDelete}
-                        disabled={isPublishing}
-                        className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-xs font-semibold text-red-200 hover:bg-red-500/20 disabled:opacity-50"
-                        title="Hapus dari Content"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
+                  {detail.media_type === "photo" || detail.media_type === "carousel" ? (
+                    <>
+                      <img
+                        key={`${detail.id}-${ver}`}
+                        src={`/api/contents/${detail.id}/files/${detail.file}?v=${ver}`}
+                        alt={detail.title_hook}
+                        className="aspect-[4/5] w-full rounded-2xl border border-white/10 bg-black object-cover"
+                      />
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#94A3B8]">
+                          {detail.clip_id} &middot;{" "}
+                          {detail.media_type === "carousel"
+                            ? `${detail.clip?.files?.length || 1} slide`
+                            : "1 foto"}{" "}
+                          {ver > 1 ? `· v${ver}` : ""}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <a
+                            href={`/api/contents/${detail.id}/files/${detail.file}?v=${ver}&download=1`}
+                            download={detail.file}
+                            className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#121926] px-2.5 py-1 text-xs font-semibold text-[#CBD5E1] hover:border-white/30"
+                          >
+                            <Download className="h-3.5 w-3.5" /> JPG
+                          </a>
+                          {detail.media_type === "carousel" && (
+                            <a
+                              href={`/api/contents/${detail.id}/download-zip`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-fuchsia-400/40 bg-fuchsia-500/15 px-2.5 py-1 text-xs font-bold text-fuchsia-200 hover:bg-fuchsia-500/25"
+                            >
+                              <Download className="h-3.5 w-3.5" /> ZIP
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={handleDelete}
+                            disabled={isPublishing}
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-xs font-semibold text-red-200 hover:bg-red-500/20 disabled:opacity-50"
+                            title="Hapus dari Content"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <video
+                        key={`${detail.id}-${ver}`}
+                        controls
+                        preload="metadata"
+                        poster={detail.thumb ? `/api/contents/${detail.id}/files/${detail.thumb}?v=${ver}` : undefined}
+                        src={`/api/contents/${detail.id}/files/${detail.file}?v=${ver}`}
+                        className="aspect-[9/16] w-full rounded-2xl border border-white/10 bg-black object-cover"
+                      />
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#94A3B8]">
+                          {detail.clip_id} &middot; {detail.duration}s {ver > 1 ? `· v${ver}` : ""}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <a
+                            href={`/api/contents/${detail.id}/files/${detail.file}?v=${ver}&download=1`}
+                            download={detail.file}
+                            className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#121926] px-2.5 py-1 text-xs font-semibold text-[#CBD5E1] hover:border-white/30"
+                          >
+                            <Download className="h-3.5 w-3.5" /> MP4
+                          </a>
+                          {detail.thumb && (
+                            <a
+                              href={`/api/contents/${detail.id}/files/${detail.thumb}?v=${ver}&download=1`}
+                              download={`${detail.clip_id}_thumb.jpg`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#121926] px-2.5 py-1 text-xs font-semibold text-[#CBD5E1] hover:border-[#FF8A00]/60"
+                              title="Download thumbnail untuk YouTube Shorts"
+                            >
+                              <ImageDown className="h-3.5 w-3.5 text-[#FF8A00]" /> Thumb
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={handleDelete}
+                            disabled={isPublishing}
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-xs font-semibold text-red-200 hover:bg-red-500/20 disabled:opacity-50"
+                            title="Hapus dari Content"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div className="space-y-4 md:col-span-8">
@@ -705,15 +788,21 @@ export function ContentTab({
                     </p>
 
                     <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-[#CBD5E1]">
-                      <label className="flex cursor-pointer items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={platforms.includes("youtube")}
-                          onChange={() => togglePlatform("youtube")}
-                          className="h-4 w-4 accent-[#FF8A00]"
-                        />
-                        YouTube Shorts
-                      </label>
+                      {detail.media_type === "photo" || detail.media_type === "carousel" ? (
+                        <span className="flex items-center gap-1.5 text-[#64748B]" title="YouTube Shorts API hanya mendukung video MP4">
+                          YouTube (video only)
+                        </span>
+                      ) : (
+                        <label className="flex cursor-pointer items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={platforms.includes("youtube")}
+                            onChange={() => togglePlatform("youtube")}
+                            className="h-4 w-4 accent-[#FF8A00]"
+                          />
+                          YouTube Shorts
+                        </label>
+                      )}
                       <label className="flex cursor-pointer items-center gap-2">
                         <input
                           type="checkbox"
@@ -721,7 +810,9 @@ export function ContentTab({
                           onChange={() => togglePlatform("facebook")}
                           className="h-4 w-4 accent-[#08E8F8]"
                         />
-                        Facebook Reels
+                        {detail.media_type === "photo" || detail.media_type === "carousel"
+                          ? "Facebook Photo"
+                          : "Facebook Reels"}
                       </label>
                       <label className="flex cursor-pointer items-center gap-2">
                         <input
@@ -730,7 +821,11 @@ export function ContentTab({
                           onChange={() => togglePlatform("instagram")}
                           className="h-4 w-4 accent-pink-500"
                         />
-                        Instagram Reels
+                        {detail.media_type === "carousel"
+                          ? "Instagram Carousel"
+                          : detail.media_type === "photo"
+                          ? "Instagram Photo"
+                          : "Instagram Reels"}
                       </label>
                       {!isReviewer && (
                         <label className="flex cursor-pointer items-center gap-2">
@@ -1095,8 +1190,31 @@ export function ContentTab({
                   />
                 </div>
 
-                {/* Manual Video Edit & Re-render */}
-                {clipDraft && (
+                {/* Manual Photo Slide Editor OR Video Edit & Re-render */}
+                {detail.media_type === "photo" || detail.media_type === "carousel" ? (
+                  <PhotoEditorCard
+                    compact
+                    photo={{
+                      id: detail.clip_id,
+                      media_type: detail.media_type,
+                      mode: detail.media_type === "carousel" ? "carousel" : "single",
+                      style: detail.clip?.style || detail.layout || "hot_take",
+                      file: detail.file,
+                      files: detail.clip?.files || [detail.file],
+                      slides: detail.clip?.slides || [],
+                      title_hook: titleHook,
+                      caption,
+                      hashtags: hashtagsText.split(/\s+/).filter(Boolean),
+                      speaker: detail.clip?.speaker || detail.creator_name || "",
+                      rev: detail.clip?.rev || 1,
+                      platform_credits: detail.platform_credits,
+                      reason: detail.clip?.reason,
+                    }}
+                    fileBaseUrl={`/api/contents/${detail.id}/files`}
+                    zipUrl={`/api/contents/${detail.id}/download-zip`}
+                    onRerender={handleRerenderContentPhoto}
+                  />
+                ) : clipDraft && (
                   <details className="rounded-2xl border border-white/10 bg-[#121926]/60 p-3.5">
                     <summary className="flex cursor-pointer items-center gap-2 text-xs font-bold text-[#3EEFFF]">
                       <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -1219,7 +1337,7 @@ export function ContentTab({
                 <p className="mb-2 text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
                   Log Aktivitas (Job {detail.job_id})
                 </p>
-                <div className="max-h-52 overflow-y-auto rounded-xl bg-[#090D15] p-3 font-mono text-xs leading-relaxed">
+                <div ref={logBoxRef} className="max-h-52 overflow-y-auto rounded-xl bg-[#090D15] p-3 font-mono text-xs leading-relaxed">
                   {logs.length === 0 ? (
                     <p className="text-[#64748B]">Belum ada log...</p>
                   ) : (
@@ -1239,7 +1357,6 @@ export function ContentTab({
                       </div>
                     ))
                   )}
-                  <div ref={logEndRef} />
                 </div>
               </div>
             </>
