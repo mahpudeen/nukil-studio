@@ -138,10 +138,20 @@ export const api = {
   deleteCookies: () => req<{ ok: boolean }>("/api/settings/cookies", { method: "DELETE" }),
 
   testLlm: () =>
-    req<{ ok: boolean; model?: string; latency_ms?: number; tokens?: number; error?: string }>(
-      "/api/settings/test-llm",
-      { method: "POST" }
-    ),
+    req<{
+      ok: boolean;
+      model?: string;
+      latency_ms?: number;
+      tokens?: number;
+      error?: string;
+      providers?: {
+        provider: string;
+        model: string;
+        ok: boolean;
+        latency_ms?: number;
+        error?: string;
+      }[];
+    }>("/api/settings/test-llm", { method: "POST" }),
 
   listCreators: (niche: Niche) =>
     req<{ niche: Niche; path: string; items: CreatorItem[] }>(`/api/creators?niche=${niche}`),

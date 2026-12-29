@@ -54,7 +54,14 @@ export function SettingsTab({ health, onRefresh, oauthNotice, oauthError }: Prop
     setLlmResult("");
     try {
       const res = await api.testLlm();
-      if (res.ok) {
+      if (res.providers && res.providers.length > 0) {
+        const lines = res.providers.map((p) =>
+          p.ok
+            ? `${p.provider} (${p.model}): OK ${p.latency_ms}ms`
+            : `${p.provider} (${p.model}): Gagal — ${p.error}`
+        );
+        setLlmResult(lines.join(" | "));
+      } else if (res.ok) {
         setLlmResult(`OK — model: ${res.model} (${res.latency_ms}ms, ${res.tokens} token)`);
       } else {
         setLlmResult(`Gagal: ${res.error}`);
@@ -327,20 +334,30 @@ export function SettingsTab({ health, onRefresh, oauthNotice, oauthError }: Prop
           </dl>
         </div>
 
-        {/* SumoPod / NBytes LLM */}
+        {/* LLM Providers (NBytes + KoboiLLM Backup) */}
         <div className="space-y-4 rounded-3xl border border-white/10 bg-[#182235] p-6">
           <h2 className="flex items-center gap-2 text-base font-extrabold text-[#F8FAFC]">
-            <Cpu className="h-4 w-4 text-[#FF8A00]" /> LLM NBytes (nbytes.id)
+            <Cpu className="h-4 w-4 text-[#FF8A00]" /> LLM Providers (NBytes + KoboiLLM Backup)
           </h2>
-          <div className="space-y-1 text-sm text-[#CBD5E1]">
+          <div className="space-y-1.5 text-sm text-[#CBD5E1]">
             <p>
-              Status Key:{" "}
+              Utama (NBytes):{" "}
               <strong className={health?.llm_configured ? "text-emerald-400" : "text-amber-300"}>
-                {health?.llm_configured ? "Terpasang" : "Belum diisi (.env)"}
+                {health?.llm_configured ? "Terpasang" : "Belum diisi"}
               </strong>
+              <span className="ml-1.5 text-xs text-[#94A3B8]">
+                ({health?.llm_model || "-"} → {health?.llm_fallback_model || "-"})
+              </span>
             </p>
-            <p className="text-xs text-[#94A3B8]">Utama: {health?.llm_model || "-"}</p>
-            <p className="text-xs text-[#94A3B8]">Fallback: {health?.llm_fallback_model || "-"}</p>
+            <p>
+              Backup (KoboiLLM):{" "}
+              <strong className={health?.llm_backup_configured ? "text-emerald-400" : "text-amber-300"}>
+                {health?.llm_backup_configured ? "Terpasang" : "Belum diisi"}
+              </strong>
+              <span className="ml-1.5 text-xs text-[#94A3B8]">
+                ({health?.llm_backup_model || "gpt-6-luna"})
+              </span>
+            </p>
           </div>
 
           <button

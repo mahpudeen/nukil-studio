@@ -161,6 +161,9 @@ export interface HealthInfo {
   llm_configured: boolean;
   llm_model: string;
   llm_fallback_model: string;
+  llm_backup_configured?: boolean;
+  llm_backup_base_url?: string;
+  llm_backup_model?: string;
   cookies_present: boolean;
   cookies_size_bytes: number;
   disk_free_gb: number;

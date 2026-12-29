@@ -27,79 +27,163 @@ def _extract_json(text: str) -> Any:
         raise
 
 
+def _build_candidates() -> list[tuple[str, str, str, str]]:
+    """Urutan (provider_label, base_url, api_key, model) untuk failover otomatis."""
+    out: list[tuple[str, str, str, str]] = []
+    if settings.llm_api_key.strip() and settings.llm_base_url.strip():
+        base = settings.llm_base_url.strip().rstrip("/")
+        key = settings.llm_api_key.strip()
+        if settings.llm_model.strip():
+            out.append(("NBytes", base, key, settings.llm_model.strip()))
+        fb = settings.llm_fallback_model.strip()
+        if fb and fb != settings.llm_model.strip():
+            out.append(("NBytes", base, key, fb))
+    if settings.llm_backup_api_key.strip() and settings.llm_backup_base_url.strip():
+        base = settings.llm_backup_base_url.strip().rstrip("/")
+        key = settings.llm_backup_api_key.strip()
+        if settings.llm_backup_model.strip():
+            out.append(("KoboiLLM", base, key, settings.llm_backup_model.strip()))
+        fb = settings.llm_backup_fallback_model.strip()
+        if fb and fb != settings.llm_backup_model.strip():
+            out.append(("KoboiLLM", base, key, fb))
+    return out
+
+
+def _call_provider_json(
+    provider: str,
+    base_url: str,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    max_tokens: int = 4096,
+    temperature: float = 0.35,
+    timeout: float = 90.0,
+) -> tuple[Any, int, str]:
+    endpoint = f"{base_url.rstrip('/')}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    payload: dict[str, Any] = {
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    if "nbytes" in base_url.lower():
+        payload["reasoning_effort"] = "low"
+
+    with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+        resp = client.post(endpoint, headers=headers, json=payload)
+        if resp.status_code == 400 and "reasoning" in resp.text.lower() and "reasoning_effort" in payload:
+            payload.pop("reasoning_effort", None)
+            resp = client.post(endpoint, headers=headers, json=payload)
+    if resp.status_code in (429, 500, 502, 503, 504):
+        raise RuntimeError(f"HTTP {resp.status_code} {resp.text[:160]}")
+    resp.raise_for_status()
+    data = resp.json()
+    choice = data["choices"][0]
+    finish_reason = choice.get("finish_reason") or ""
+    content = (choice["message"].get("content") or "").strip()
+    if not content:
+        raise RuntimeError(f"content kosong (finish_reason={finish_reason})")
+    usage = data.get("usage") or {}
+    tokens = int(usage.get("total_tokens") or (usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)))
+    return _extract_json(content), tokens, f"{provider}/{model}"
+
+
 def chat_json(
     system_prompt: str,
     user_prompt: str,
     max_tokens: int = 4096,
     temperature: float = 0.35,
 ) -> tuple[Any, int, str]:
-    """Panggil NBytes OpenAI-compatible API dengan fallback model otomatis."""
-    if not settings.llm_api_key:
-        raise RuntimeError("LLM_API_KEY belum diisi di .env")
-
-    endpoint = f"{settings.llm_base_url.rstrip('/')}/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {settings.llm_api_key}",
-        "Content-Type": "application/json",
-    }
-
-    models = [settings.llm_model]
-    if settings.llm_fallback_model and settings.llm_fallback_model != settings.llm_model:
-        models.append(settings.llm_fallback_model)
+    """Panggil NBytes lalu failover otomatis ke KoboiLLM bila gagal."""
+    candidates = _build_candidates()
+    if not candidates:
+        raise RuntimeError("LLM_API_KEY maupun LLM_BACKUP_API_KEY belum diisi di .env")
 
     errors: list[str] = []
-    for model in models:
-        payload: dict[str, Any] = {
-            "model": model,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "reasoning_effort": "low",
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
+    for provider, base_url, api_key, model in candidates:
         try:
-            with httpx.Client(timeout=90.0, follow_redirects=True) as client:
-                resp = client.post(endpoint, headers=headers, json=payload)
-                if resp.status_code == 400 and "reasoning" in resp.text.lower():
-                    payload.pop("reasoning_effort", None)
-                    resp = client.post(endpoint, headers=headers, json=payload)
-            if resp.status_code in (429, 500, 502, 503, 504):
-                errors.append(f"{model}: HTTP {resp.status_code} {resp.text[:160]}")
-                continue
-            resp.raise_for_status()
-            data = resp.json()
-            choice = data["choices"][0]
-            finish_reason = choice.get("finish_reason") or ""
-            content = (choice["message"].get("content") or "").strip()
-            if not content:
-                raise RuntimeError(f"content kosong (finish_reason={finish_reason})")
-            usage = data.get("usage") or {}
-            tokens = int(usage.get("total_tokens") or (usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)))
-            return _extract_json(content), tokens, model
+            return _call_provider_json(
+                provider=provider,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
         except Exception as exc:
-            errors.append(f"{model}: {exc}")
+            errors.append(f"{provider}/{model}: {exc}")
             continue
 
     raise RuntimeError("Semua model LLM gagal: " + " | ".join(errors))
 
 
-def test_connection() -> dict[str, Any]:
-    if not settings.llm_api_key:
-        return {"ok": False, "error": "LLM_API_KEY belum diisi di .env"}
+def _ping_single(provider: str, base_url: str, api_key: str, model: str) -> dict[str, Any]:
     t0 = time.monotonic()
     try:
-        parsed, tokens, model = chat_json(
-            "Reply strictly with JSON: {\"ok\": true}",
-            "ping",
+        parsed, tokens, label = _call_provider_json(
+            provider=provider,
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            system_prompt='Reply strictly with JSON: {"ok": true}',
+            user_prompt="ping",
             max_tokens=200,
             temperature=0.0,
+            timeout=30.0,
         )
         ms = int((time.monotonic() - t0) * 1000)
-        return {"ok": bool(parsed), "model": model, "latency_ms": ms, "tokens": tokens}
+        return {
+            "provider": provider,
+            "model": model,
+            "label": label,
+            "ok": bool(parsed),
+            "latency_ms": ms,
+            "tokens": tokens,
+        }
     except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        return {
+            "provider": provider,
+            "model": model,
+            "label": f"{provider}/{model}",
+            "ok": False,
+            "error": str(exc)[:220],
+        }
+
+
+def test_connection() -> dict[str, Any]:
+    candidates = _build_candidates()
+    if not candidates:
+        return {"ok": False, "error": "LLM_API_KEY maupun LLM_BACKUP_API_KEY belum diisi di .env", "providers": []}
+
+    seen_providers: set[str] = set()
+    targets: list[tuple[str, str, str, str]] = []
+    for item in candidates:
+        if item[0] not in seen_providers:
+            seen_providers.add(item[0])
+            targets.append(item)
+
+    results = [_ping_single(*t) for t in targets]
+    first_ok = next((r for r in results if r.get("ok")), None)
+    if first_ok:
+        return {
+            "ok": True,
+            "model": first_ok["label"],
+            "latency_ms": first_ok["latency_ms"],
+            "tokens": first_ok["tokens"],
+            "providers": results,
+        }
+    err_summary = " | ".join(f"{r['provider']}: {r.get('error', 'gagal')}" for r in results)
+    return {"ok": False, "error": err_summary, "providers": results}
 
 
 def pick_clips(
