@@ -532,6 +532,62 @@ export function AnalyticsTab() {
             )}
           </div>
 
+          {/* API vs Manual Comparison */}
+          {data.method_comparison && (
+            <div className="rounded-2xl border border-white/10 bg-[#182235] p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-extrabold text-[#F8FAFC]">
+                    Perbandingan Upload: API vs Manual
+                  </h2>
+                  <p className="text-[11px] text-[#94A3B8]">
+                    Bandingkan rata-rata views &amp; likes konten hasil upload API otomatis vs upload manual (via tombol Publish Manual di tab Content).
+                  </p>
+                </div>
+              </div>
+              {data.method_comparison.api.count + data.method_comparison.manual.count === 0 ? (
+                <p className="mt-3 rounded-xl border border-dashed border-white/15 bg-[#121926]/50 px-3.5 py-2.5 text-xs text-[#94A3B8]">
+                  Belum ada data terpetakan. Mulai gunakan tombol <strong className="text-emerald-300">Publish Manual</strong> (beserta link posting opsional) atau <strong className="text-[#08E8F8]">Publish Now (API)</strong> di tab Content untuk mulai membandingkan performa.
+                </p>
+              ) : (
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {(["api", "manual"] as const).map((m) => {
+                    const b = data.method_comparison![m];
+                    const isApi = m === "api";
+                    return (
+                      <div
+                        key={m}
+                        className={`rounded-xl border p-3.5 ${
+                          isApi
+                            ? "border-[#08E8F8]/30 bg-[#08E8F8]/5"
+                            : "border-amber-400/30 bg-amber-500/5"
+                        }`}
+                      >
+                        <p className={`text-xs font-extrabold uppercase ${isApi ? "text-[#08E8F8]" : "text-amber-300"}`}>
+                          {isApi ? "Upload via API" : "Upload Manual"} · {b.count} konten
+                        </p>
+                        <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
+                          <div>
+                            <p className="text-[10px] text-[#94A3B8]">Total Views</p>
+                            <p className="font-extrabold text-[#F8FAFC]">{fmtNum(b.total_views)}</p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] text-[#94A3B8]">Avg Views</p>
+                            <p className="font-extrabold text-[#F8FAFC]">{fmtNum(b.avg_views)}</p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] text-[#94A3B8]">Avg Likes</p>
+                            <p className="font-extrabold text-[#F8FAFC]">{b.avg_likes}</p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Videos Table */}
           <div className="rounded-2xl border border-white/10 bg-[#182235] p-5">
             <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -613,11 +669,24 @@ export function AnalyticsTab() {
                                 </div>
                               )}
                               <div className="min-w-0 max-w-xs">
-                                <span
-                                  className={`rounded border px-1.5 py-0.5 text-[9px] font-bold ${meta.badgeClass}`}
-                                >
-                                  {meta.label}
-                                </span>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span
+                                    className={`rounded border px-1.5 py-0.5 text-[9px] font-bold ${meta.badgeClass}`}
+                                  >
+                                    {meta.label}
+                                  </span>
+                                  {v.publish_method && (
+                                    <span
+                                      className={`rounded border px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                                        v.publish_method === "api"
+                                          ? "border-[#08E8F8]/40 bg-[#08E8F8]/10 text-[#08E8F8]"
+                                          : "border-amber-400/40 bg-amber-500/10 text-amber-300"
+                                      }`}
+                                    >
+                                      {v.publish_method}
+                                    </span>
+                                  )}
+                                </div>
                                 <p className="mt-1 line-clamp-2 font-semibold text-[#F8FAFC]">
                                   {v.title}
                                 </p>

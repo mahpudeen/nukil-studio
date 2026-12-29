@@ -508,6 +508,76 @@ def _fetch_tiktok(niche: str) -> dict[str, Any]:
     }
 
 
+def _norm_key_text(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()[:36]
+
+
+def _attach_publish_methods(niche: str, videos: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    contents = db.list_contents(niche=niche, limit=500)
+    by_id: dict[tuple[str, str], str] = {}
+    by_url: dict[tuple[str, str], str] = {}
+    by_text: dict[tuple[str, str], str] = {}
+
+    for c in contents:
+        pr = c.get("publish_results") or {}
+        if not isinstance(pr, dict):
+            continue
+        title_key = _norm_key_text(str(c.get("title_hook") or ""))
+        cap_key = _norm_key_text(str(c.get("caption") or ""))
+        for plat, res in pr.items():
+            if not isinstance(res, dict) or not res.get("ok"):
+                continue
+            method = "manual" if str(res.get("method") or "").lower() == "manual" else "api"
+            rid = str(res.get("id") or "").strip()
+            rurl = str(res.get("url") or "").strip().rstrip("/").lower()
+            if rid:
+                by_id[(plat, rid)] = method
+            if rurl:
+                by_url[(plat, rurl)] = method
+            if title_key:
+                by_text[(plat, title_key)] = method
+            if cap_key:
+                by_text[(plat, cap_key)] = method
+
+    buckets: dict[str, dict[str, Any]] = {
+        "api": {"count": 0, "views_count": 0, "total_views": 0, "avg_views": 0, "total_likes": 0, "avg_likes": 0.0},
+        "manual": {"count": 0, "views_count": 0, "total_views": 0, "avg_views": 0, "total_likes": 0, "avg_likes": 0.0},
+    }
+
+    for v in videos:
+        plat = str(v.get("platform") or "")
+        vid = str(v.get("id") or "").strip()
+        vurl = str(v.get("url") or "").strip().rstrip("/").lower()
+        tkey = _norm_key_text(str(v.get("title") or ""))
+        ckey = _norm_key_text(str(v.get("caption") or ""))
+
+        method = by_id.get((plat, vid)) or by_url.get((plat, vurl))
+        if not method and tkey:
+            method = by_text.get((plat, tkey))
+        if not method and ckey:
+            method = by_text.get((plat, ckey))
+        if not method and plat == "instagram" and vurl:
+            for (bp, bu), bm in by_url.items():
+                if bp == "instagram" and (vurl in bu or bu in vurl):
+                    method = bm
+                    break
+
+        v["publish_method"] = method or None
+        if method in buckets:
+            b = buckets[method]
+            b["count"] += 1
+            b["total_likes"] += _safe_int(v.get("likes"))
+            if v.get("views") is not None:
+                b["views_count"] += 1
+                b["total_views"] += _safe_int(v.get("views"))
+
+    for b in buckets.values():
+        b["avg_views"] = round(b["total_views"] / b["views_count"]) if b["views_count"] > 0 else 0
+        b["avg_likes"] = round(b["total_likes"] / b["count"], 1) if b["count"] > 0 else 0.0
+
+    return buckets
+
+
 def _apply_deltas(niche: str, today: str, platforms: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     snapshots = db.list_analytics_snapshots(niche, limit_days=30)
     prev_by_plat: dict[str, dict[str, Any]] = {}
@@ -570,6 +640,7 @@ def get_niche_analytics(niche: str, force: bool = False) -> dict[str, Any]:
     for pname in ("youtube", "facebook", "instagram"):
         all_videos.extend(platforms[pname].get("videos") or [])
     all_videos.sort(key=lambda v: str(v.get("published_at") or ""), reverse=True)
+    method_comparison = _attach_publish_methods(niche, all_videos)
 
     summary = {
         "total_followers": sum(
@@ -590,6 +661,7 @@ def get_niche_analytics(niche: str, force: bool = False) -> dict[str, Any]:
         "platforms": platforms,
         "videos": all_videos,
         "snapshots": snapshots,
+        "method_comparison": method_comparison,
         "last_insight": db.get_analytics_insight(niche),
     }
     with _cache_lock:

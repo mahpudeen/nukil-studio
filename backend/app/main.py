@@ -5,6 +5,7 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import re
 import shutil
 import subprocess
 import threading
@@ -308,6 +309,13 @@ class ScheduleContentBody(BaseModel):
 
 class PublishContentBody(BaseModel):
     platforms: Optional[list[str]] = None
+
+
+class MarkPublishedBody(BaseModel):
+    platforms: list[str] = Field(min_length=1)
+    urls: dict[str, str] = Field(default_factory=dict)
+    note: str = ""
+    cleanup_raw: bool = True
 
 
 class SubmitPlanBody(BaseModel):
@@ -1016,8 +1024,80 @@ def api_delete_content(content_id: str):
     return {"deleted": True}
 
 
+def _extract_post_id_from_url(platform: str, url: str) -> str:
+    u = (url or "").strip()
+    if not u:
+        return ""
+    if platform == "youtube":
+        for pat in (r"/shorts/([A-Za-z0-9_-]{6,})", r"[?&]v=([A-Za-z0-9_-]{6,})", r"youtu\.be/([A-Za-z0-9_-]{6,})"):
+            m = re.search(pat, u)
+            if m:
+                return m.group(1)
+    elif platform == "facebook":
+        for pat in (r"/reel/(\d+)", r"/videos/(\d+)", r"[?&]v=(\d+)"):
+            m = re.search(pat, u)
+            if m:
+                return m.group(1)
+    elif platform == "instagram":
+        m = re.search(r"/(?:reel|reels|p)/([A-Za-z0-9_-]+)", u)
+        if m:
+            return m.group(1)
+    elif platform == "tiktok":
+        m = re.search(r"/video/(\d+)", u)
+        if m:
+            return m.group(1)
+    return ""
+
+
+@app.post("/api/contents/{content_id}/mark-published")
+def api_mark_content_published(content_id: str, body: MarkPublishedBody):
+    content = db.get_content(content_id)
+    if not content:
+        raise HTTPException(status_code=404, detail="Content tidak ditemukan.")
+    if content["status"] == "publishing":
+        raise HTTPException(status_code=409, detail="Content sedang dipublish.")
+    target_platforms = [p for p in body.platforms if p in ("youtube", "facebook", "instagram", "tiktok")]
+    if not target_platforms:
+        raise HTTPException(status_code=400, detail="Pilih minimal 1 platform (youtube/facebook/instagram/tiktok).")
+
+    ts = db.now_iso()
+    existing_results = dict(content.get("publish_results") or {})
+    for plat in target_platforms:
+        clean_url = str((body.urls or {}).get(plat) or "").strip()
+        existing_results[plat] = {
+            "ok": True,
+            "method": "manual",
+            "id": _extract_post_id_from_url(plat, clean_url),
+            "url": clean_url,
+            "note": body.note.strip(),
+            "published_at": ts,
+        }
+
+    updated = db.update_content(
+        content_id,
+        status="published",
+        published_at=ts,
+        scheduled_at="",
+        platforms=target_platforms,
+        publish_results=existing_results,
+        error="",
+    )
+    scheduler.sync_content_schedules()
+    freed = 0
+    if updated and body.cleanup_raw:
+        freed = pipeline.cleanup_published_content_artifacts(updated)
+    freed_mb = round(freed / (1024 * 1024), 1)
+    if content.get("job_id") and db.get_job(content["job_id"]):
+        msg = f"[content:{content_id}] Ditandai Publish Manual ({', '.join(p.upper() for p in target_platforms)})"
+        if freed_mb > 0:
+            msg += f" · cleanup {freed_mb} MB (MP4, thumbnail & caption tetap disimpan)."
+        entry = db.append_log(content["job_id"], msg, "info")
+        broker.publish(content["job_id"], "log", entry)
+    return {"ok": True, "content": updated, "freed_mb": freed_mb}
+
+
 @app.get("/api/contents/{content_id}/files/{filename}")
-def api_get_content_file(content_id: str, filename: str):
+def api_get_content_file(content_id: str, filename: str, download: bool = Query(False)):
     content = db.get_content(content_id)
     if not content or not content.get("workdir"):
         raise HTTPException(status_code=404, detail="Content tidak ditemukan.")
@@ -1027,6 +1107,8 @@ def api_get_content_file(content_id: str, filename: str):
     target = (out_dir / filename).resolve()
     if out_dir not in target.parents or not target.exists():
         raise HTTPException(status_code=404, detail="File tidak ditemukan.")
+    if download:
+        return FileResponse(target, filename=target.name)
     return FileResponse(target)
 
 
@@ -1438,6 +1520,7 @@ def api_tiktok_publish(body: TikTokPublishBody):
             pr = dict(content.get("publish_results") or {})
             pr["tiktok"] = {
                 "ok": True,
+                "method": "api",
                 "id": res["publish_id"],
                 "url": "",
                 "status": "PROCESSING_UPLOAD",

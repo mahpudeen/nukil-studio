@@ -452,6 +452,60 @@ def cleanup_job_raw(job: dict[str, Any]) -> int:
     return freed
 
 
+def cleanup_published_content_artifacts(content: dict[str, Any]) -> int:
+    """Hapus audio/raw/transcript bekas render setelah published; simpan folder out/ (MP4, thumb, caption)."""
+    workdir_str = str(content.get("workdir") or "").strip()
+    if not workdir_str:
+        return 0
+    workdir = Path(workdir_str)
+    if not workdir.exists():
+        return 0
+    clip_id = str(content.get("clip_id") or "").strip()
+    freed = 0
+
+    def _rm_file(fp: Path) -> None:
+        nonlocal freed
+        if fp.is_file():
+            try:
+                freed += fp.stat().st_size
+                fp.unlink()
+            except OSError:
+                pass
+
+    def _rm_dir(dp: Path) -> None:
+        nonlocal freed
+        if dp.exists() and dp.is_dir():
+            for p in dp.rglob("*"):
+                if p.is_file():
+                    try:
+                        freed += p.stat().st_size
+                    except OSError:
+                        pass
+            shutil.rmtree(dp, ignore_errors=True)
+
+    # Selalu bersihkan file raw/subtitle milik klip ini
+    clips_dir = workdir / "clips"
+    if clip_id and clips_dir.exists():
+        for suffix in ("_raw.mp4", "_vid.mp4", "_words.json", "_edits.json"):
+            _rm_file(clips_dir / f"{clip_id}{suffix}")
+
+    # Jika semua content di workdir yang sama sudah published, hapus source/, clips/, transcript/, video_info.json
+    siblings = [
+        c for c in db.list_contents(limit=500)
+        if str(c.get("workdir") or "") == workdir_str
+    ]
+    all_published = bool(siblings) and all(
+        c.get("status") == "published" or c.get("id") == content.get("id")
+        for c in siblings
+    )
+    if all_published:
+        for sub in ("source", "clips", "transcript"):
+            _rm_dir(workdir / sub)
+        _rm_file(workdir / "video_info.json")
+
+    return freed
+
+
 def run_job_pipeline(job: dict[str, Any], log_cb: LogFn, progress_cb: ProgressFn) -> dict[str, Any]:
     job_id = job["id"]
     niche = job["niche"]
@@ -1287,6 +1341,7 @@ def publish_single_content(
                 log_cb(f"SUKSES publish INSTAGRAM: {url or vid_id or 'ok'}", "info")
                 existing_results["instagram"] = {
                     "ok": True,
+                    "method": "api",
                     "id": vid_id,
                     "url": url,
                     "published_at": db.now_iso(),
@@ -1333,6 +1388,7 @@ def publish_single_content(
                 log_cb(f"SUKSES publish TIKTOK ({tt_status}): {post_url or publish_id}", "info")
                 existing_results["tiktok"] = {
                     "ok": True,
+                    "method": "api",
                     "id": publish_id,
                     "url": post_url,
                     "status": tt_status,
@@ -1406,6 +1462,7 @@ def publish_single_content(
         log_cb(f"SUKSES publish {plat.upper()}: {url or vid_id or 'ok'}", "info")
         existing_results[plat] = {
             "ok": True,
+            "method": "api",
             "id": vid_id,
             "url": url,
             "published_at": db.now_iso(),

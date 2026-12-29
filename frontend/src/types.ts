@@ -8,9 +8,11 @@ export type ContentStatus = "saved" | "scheduled" | "publishing" | "published" |
 
 export interface PublishPlatformResult {
   ok: boolean;
+  method?: "api" | "manual";
   url?: string;
   id?: string;
   status?: string;
+  note?: string;
   error?: string;
   published_at?: string;
 }
@@ -264,6 +266,7 @@ export interface AnalyticsVideoItem {
   comments: number;
   engagement_rate: number | null;
   caption: string;
+  publish_method?: "api" | "manual" | null;
 }
 
 export interface AnalyticsPlatformSummary {
@@ -334,5 +337,16 @@ export interface AnalyticsResponse {
   platforms: Record<AnalyticsPlatformKey, AnalyticsPlatformSummary>;
   videos: AnalyticsVideoItem[];
   snapshots: AnalyticsSnapshotRow[];
+  method_comparison?: Record<
+    "api" | "manual",
+    {
+      count: number;
+      views_count: number;
+      total_views: number;
+      avg_views: number;
+      total_likes: number;
+      avg_likes: number;
+    }
+  >;
   last_insight: AnalyticsInsightRecord | null;
 }

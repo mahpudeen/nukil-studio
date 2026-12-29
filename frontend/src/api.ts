@@ -238,6 +238,24 @@ export const api = {
       body: JSON.stringify(platforms ? { platforms } : {}),
     }),
 
+  markContentManualPublished: (
+    contentId: string,
+    body: {
+      platforms: PlatformTarget[];
+      urls?: Record<string, string>;
+      note?: string;
+      cleanup_raw?: boolean;
+    }
+  ) =>
+    req<{ ok: boolean; content: ContentItem; freed_mb: number }>(
+      `/api/contents/${contentId}/mark-published`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
+
   improveContent: (contentId: string, instruction: string) =>
     req<{ started: boolean; content_id: string; job_id: string; clip_id: string }>(
       `/api/contents/${contentId}/improve`,

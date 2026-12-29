@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CalendarClock,
   Check,
+  CheckCircle2,
   Copy,
   Download,
   ExternalLink,
+  ImageDown,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -121,7 +123,11 @@ export function ContentTab({
 
   const [busyMsg, setBusyMsg] = useState("");
   const [saving, setSaving] = useState(false);
-  const [copied, setCopied] = useState<"" | "tiktok" | "instagram">("");
+  const [copied, setCopied] = useState<"" | "youtube" | "facebook" | "instagram" | "tiktok">("");
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualUrls, setManualUrls] = useState<Record<string, string>>({});
+  const [manualCleanup, setManualCleanup] = useState(true);
+  const [manualBusy, setManualBusy] = useState(false);
   const logEndRef = useRef<HTMLDivElement | null>(null);
 
   const filtered = useMemo(() => {
@@ -352,14 +358,45 @@ export function ContentTab({
     }
   }
 
-  async function handleCopyCaption(target: "tiktok" | "instagram") {
+  async function handleCopyCaption(target: "youtube" | "facebook" | "instagram" | "tiktok") {
     const credit =
       detail?.platform_credits?.[target] || detail?.platform_credits?.youtube || "";
-    const tag = target === "tiktok" ? "#fyp" : "#reels";
-    const txt = buildCopyText(caption, hashtagsText, credit, tag);
+    const tag = target === "tiktok" ? "#fyp" : target === "youtube" ? "#shorts" : "#reels";
+    const bodyTxt = buildCopyText(caption, hashtagsText, credit, tag);
+    const txt =
+      target === "youtube" && titleHook.trim()
+        ? `${titleHook.trim()}\n\n${bodyTxt}`
+        : bodyTxt;
     await navigator.clipboard.writeText(txt);
     setCopied(target);
     setTimeout(() => setCopied(""), 1800);
+  }
+
+  async function handleMarkManualPublished() {
+    if (!detail) return;
+    if (platforms.length === 0) {
+      setBusyMsg("Pilih minimal 1 platform untuk Publish Manual.");
+      return;
+    }
+    setManualBusy(true);
+    setBusyMsg("");
+    try {
+      const res = await api.markContentManualPublished(detail.id, {
+        platforms,
+        urls: manualUrls,
+        cleanup_raw: manualCleanup,
+      });
+      setDetail((prev) => (prev ? { ...prev, ...res.content } : res.content));
+      setManualOpen(false);
+      setManualUrls({});
+      const freedText = res.freed_mb > 0 ? ` · cleanup ${res.freed_mb} MB` : "";
+      setBusyMsg(`Ditandai Publish Manual (${platforms.map((p) => p.toUpperCase()).join(", ")})${freedText}.`);
+      onRefresh();
+    } catch (err) {
+      setBusyMsg(err instanceof Error ? err.message : "Gagal menandai Publish Manual.");
+    } finally {
+      setManualBusy(false);
+    }
   }
 
   const ver = detail?.clip?.rev || 1;
@@ -522,14 +559,24 @@ export function ContentTab({
                     <span className="text-xs font-semibold text-[#94A3B8]">
                       {detail.clip_id} &middot; {detail.duration}s {ver > 1 ? `· v${ver}` : ""}
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <a
-                        href={`/api/contents/${detail.id}/files/${detail.file}?v=${ver}`}
+                        href={`/api/contents/${detail.id}/files/${detail.file}?v=${ver}&download=1`}
                         download={detail.file}
                         className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#121926] px-2.5 py-1 text-xs font-semibold text-[#CBD5E1] hover:border-white/30"
                       >
                         <Download className="h-3.5 w-3.5" /> MP4
                       </a>
+                      {detail.thumb && (
+                        <a
+                          href={`/api/contents/${detail.id}/files/${detail.thumb}?v=${ver}&download=1`}
+                          download={`${detail.clip_id}_thumb.jpg`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#121926] px-2.5 py-1 text-xs font-semibold text-[#CBD5E1] hover:border-[#FF8A00]/60"
+                          title="Download thumbnail untuk YouTube Shorts"
+                        >
+                          <ImageDown className="h-3.5 w-3.5 text-[#FF8A00]" /> Thumb
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={handleDelete}
@@ -555,22 +602,38 @@ export function ContentTab({
                         <span className="ml-2 text-xs text-[#94A3B8]">Sc: {detail.creator_name}</span>
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => handleCopyCaption("tiktok")}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC] hover:border-[#08E8F8]"
+                        onClick={() => handleCopyCaption("youtube")}
+                        className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-[#121926] px-2.5 py-1.5 text-[11px] font-bold text-[#F8FAFC] hover:border-rose-400"
                       >
-                        {copied === "tiktok" ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                        {copied === "tiktok" ? "Tersalin" : "Copy TikTok"}
+                        {copied === "youtube" ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                        {copied === "youtube" ? "Tersalin" : "Copy YT"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyCaption("facebook")}
+                        className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-[#121926] px-2.5 py-1.5 text-[11px] font-bold text-[#F8FAFC] hover:border-blue-400"
+                      >
+                        {copied === "facebook" ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                        {copied === "facebook" ? "Tersalin" : "Copy FB"}
                       </button>
                       <button
                         type="button"
                         onClick={() => handleCopyCaption("instagram")}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC] hover:border-pink-400"
+                        className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-[#121926] px-2.5 py-1.5 text-[11px] font-bold text-[#F8FAFC] hover:border-pink-400"
                       >
-                        {copied === "instagram" ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copied === "instagram" ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
                         {copied === "instagram" ? "Tersalin" : "Copy IG"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyCaption("tiktok")}
+                        className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-[#121926] px-2.5 py-1.5 text-[11px] font-bold text-[#F8FAFC] hover:border-[#08E8F8]"
+                      >
+                        {copied === "tiktok" ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                        {copied === "tiktok" ? "Tersalin" : "Copy TikTok"}
                       </button>
                     </div>
                   </div>
@@ -674,6 +737,18 @@ export function ContentTab({
                         Publish TikTok (Direct Post)
                       </button>
 
+                      {!isReviewer && (
+                        <button
+                          type="button"
+                          onClick={() => setManualOpen((v) => !v)}
+                          disabled={isPublishing || isJobBusy}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Publish Manual
+                        </button>
+                      )}
+
                       {detail.status === "scheduled" && (
                         <button
                           type="button"
@@ -684,6 +759,58 @@ export function ContentTab({
                         </button>
                       )}
                     </div>
+
+                    {manualOpen && !isReviewer && (
+                      <div className="space-y-3 rounded-xl border border-emerald-400/30 bg-[#182235] p-3.5 text-xs">
+                        <p className="font-bold text-emerald-300">
+                          Tandai Sudah Upload Manual ({platforms.map((p) => p.toUpperCase()).join(", ") || "pilih platform"})
+                        </p>
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {platforms.map((plat) => (
+                            <div key={plat}>
+                              <label className="text-[10px] font-bold text-[#94A3B8] uppercase">
+                                URL {plat} (opsional)
+                              </label>
+                              <input
+                                value={manualUrls[plat] || ""}
+                                onChange={(e) =>
+                                  setManualUrls((prev) => ({ ...prev, [plat]: e.target.value }))
+                                }
+                                placeholder={`Tempel link ${plat} untuk analisa...`}
+                                className="mt-1 w-full rounded-lg border border-white/15 bg-[#121926] px-2.5 py-1.5 text-xs text-[#F8FAFC] placeholder:text-[#64748B]"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                        <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[#CBD5E1]">
+                          <input
+                            type="checkbox"
+                            checked={manualCleanup}
+                            onChange={(e) => setManualCleanup(e.target.checked)}
+                            className="h-4 w-4 accent-emerald-400"
+                          />
+                          Hapus audio/raw bekas render (tetap simpan MP4, thumbnail &amp; caption)
+                        </label>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={handleMarkManualPublished}
+                            disabled={manualBusy || platforms.length === 0}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 px-3.5 py-1.5 text-xs font-extrabold text-[#0B111E] hover:bg-emerald-300 disabled:opacity-50"
+                          >
+                            {manualBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                            Simpan sebagai Publish Manual
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setManualOpen(false)}
+                            className="rounded-xl border border-white/15 px-3 py-1.5 text-xs font-semibold text-[#CBD5E1]"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {Object.keys(detail.publish_results || {}).length > 0 && (
                       <div className="flex flex-wrap gap-2 pt-1">
@@ -696,7 +823,9 @@ export function ContentTab({
                                 : "border-red-400/40 bg-red-500/15 text-red-300"
                             }`}
                           >
-                            {plat.toUpperCase()}: {r.ok ? "Terkirim" : "Gagal"}
+                            {plat.toUpperCase()}
+                            {r.ok && r.method ? ` · ${r.method.toUpperCase()}` : ""}:{" "}
+                            {r.ok ? "Terkirim" : "Gagal"}
                             {r.ok && r.url && (
                               <a
                                 href={r.url}

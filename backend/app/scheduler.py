@@ -113,13 +113,21 @@ def execute_content_publish(content_id: str, platforms: list[str] | None = None)
     try:
         res = pipeline.publish_single_content(content, target_platforms, log_cb)
         if res["all_ok"]:
-            db.update_content(
+            updated = db.update_content(
                 content_id,
                 status="published",
                 published_at=db.now_iso(),
                 publish_results=res["results"],
                 error="",
             )
+            if updated:
+                freed = pipeline.cleanup_published_content_artifacts(updated)
+                if freed > 0:
+                    log_cb(
+                        f"Auto-cleanup raw selesai: {freed / (1024 * 1024):.1f} MB dibebaskan "
+                        "(MP4, thumbnail & caption tetap disimpan).",
+                        "info",
+                    )
         else:
             db.update_content(
                 content_id,
