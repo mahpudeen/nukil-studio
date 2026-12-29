@@ -83,10 +83,11 @@ function buildCopyText(
     seen.add(low);
     tags.push(t);
   }
-  if (platformTag && !seen.has(platformTag.toLowerCase())) {
-    tags.push(platformTag);
+  const capped = tags.slice(0, platformTag ? 4 : 5);
+  if (platformTag && !capped.some((x) => x.toLowerCase() === platformTag.toLowerCase())) {
+    capped.push(platformTag);
   }
-  return [body, !hasSc && creditLine ? creditLine : "", tags.join(" ")].filter(Boolean).join("\n\n");
+  return [body, !hasSc && creditLine ? creditLine : "", capped.join(" ")].filter(Boolean).join("\n\n");
 }
 
 interface Props {
@@ -1086,7 +1087,7 @@ export function ContentTab({
                 </div>
 
                 <div>
-                  <label className="text-xs font-semibold text-[#94A3B8]">Hashtags (pisah spasi)</label>
+                  <label className="text-xs font-semibold text-[#94A3B8]">Hashtags (pisah spasi · maks 5 total IG)</label>
                   <input
                     value={hashtagsText}
                     onChange={(e) => setHashtagsText(e.target.value)}

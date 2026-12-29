@@ -53,10 +53,11 @@ function buildCopyText(
     seen.add(low);
     tags.push(t);
   }
-  if (platformTag && !seen.has(platformTag.toLowerCase())) {
-    tags.push(platformTag);
+  const capped = tags.slice(0, platformTag ? 4 : 5);
+  if (platformTag && !capped.some((x) => x.toLowerCase() === platformTag.toLowerCase())) {
+    capped.push(platformTag);
   }
-  const parts = [body, !hasSc && creditLine ? creditLine : "", tags.join(" ")].filter(Boolean);
+  const parts = [body, !hasSc && creditLine ? creditLine : "", capped.join(" ")].filter(Boolean);
   return parts.join("\n\n");
 }
 
@@ -598,7 +599,7 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
 
                       <div className="grid gap-3 sm:grid-cols-2">
                         <div>
-                          <label className="text-xs font-semibold text-[#94A3B8]">Hashtags (pisah spasi)</label>
+                          <label className="text-xs font-semibold text-[#94A3B8]">Hashtags (pisah spasi · maks 5 total IG)</label>
                           <input
                             value={(clip.hashtags || []).join(" ")}
                             onChange={(e) =>

@@ -224,7 +224,7 @@ Aturan Retention v2 (WAJIB):
 5. "alt_title_hook" (<= 88 karakter) alternatif judul B anti-spoiler dengan angle berbeda untuk A/B testing.
 6. "pinned_comment": 1 kalimat komentar pertama pemicu debat/pilihan A vs B untuk di-pin.
 7. "caption" singkat relatable dan WAJIB diakhiri 1 pertanyaan pendek pemicu debat/komentar penonton. JANGAN tulis baris Sc: atau @handle (akan ditambahkan otomatis).
-8. "hashtags": 4-5 tag relevan huruf kecil termasuk "{brand_tag}". JANGAN masukkan #fyp, #shorts, #reels.
+8. "hashtags": 3-4 tag relevan huruf kecil termasuk "{brand_tag}". JANGAN masukkan #fyp, #shorts, #reels (total akhir maksimal 5 hashtag setelah tag platform ditambahkan).
 9. {"Opsional isi hook_start & hook_end (durasi 1.5-2.2 detik di DALAM rentang start..end) untuk cold-open teaser bila puncak reaksi ada di tengah/akhir; jika tidak perlu isi null." if use_cold_open else "Set hook_start: null dan hook_end: null."}
 
 Format output JSON array:
@@ -349,7 +349,7 @@ Aturan WAJIB:
 4. "headline": huruf besar, <= 38 karakter, ANTI-SPOILER (memancing penasaran/konflik).
 5. "title_hook": <= 88 karakter, punchy.
 6. "caption": singkat relatable, akhiri dengan 1 pertanyaan pemicu debat/komentar. JANGAN tulis baris Sc: atau @handle.
-7. "hashtags": 4-5 tag relevan huruf kecil termasuk "{brand_tag}" (tanpa #fyp/#shorts/#reels).
+7. "hashtags": 3-4 tag relevan huruf kecil termasuk "{brand_tag}" (tanpa #fyp/#shorts/#reels; total akhir maksimal 5 hashtag setelah tag platform ditambahkan).
 8. "layout": salah satu dari "face", "split", "blur", "center" (default {layout_default}).
 9. "render_opts": object boolean dengan key "jump_cut", "punch_zoom", "audio_polish", "progress_bar".
 10. "word_edits": object JSON pasangan indeks -> kata perbaikan dari daftar kata berindeks saat ini (kosongkan {{}} jika tidak perlu mengubah subtitle atau jika timing start/end berubah).

@@ -1297,6 +1297,7 @@ def _build_platform_caption(niche: str, content: dict[str, Any], platform: str) 
 
     raw_tags = list(content.get("hashtags") or [brand_tag])
     platform_drop = {"#fyp", "#shorts", "#reels", "#foryou", "#viral"}
+    max_hashtags = 5
     tags: list[str] = []
     seen: set[str] = set()
     for t in raw_tags:
@@ -1312,12 +1313,18 @@ def _build_platform_caption(niche: str, content: dict[str, Any], platform: str) 
         tags.append(clean)
     if brand_tag not in seen:
         tags.insert(0, brand_tag)
-    if platform == "youtube":
-        tags.append("#shorts")
-    elif platform in ("facebook", "instagram"):
-        tags.append("#reels")
-    elif platform == "tiktok":
-        tags.append("#fyp")
+    platform_tag = (
+        "#shorts"
+        if platform == "youtube"
+        else "#reels"
+        if platform in ("facebook", "instagram")
+        else "#fyp"
+        if platform == "tiktok"
+        else ""
+    )
+    tags = tags[: max_hashtags - (1 if platform_tag else 0)]
+    if platform_tag:
+        tags.append(platform_tag)
 
     parts = [p for p in (caption_body, sc_line, " ".join(tags)) if p]
     description = "\n\n".join(parts)
