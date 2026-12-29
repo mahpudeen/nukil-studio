@@ -86,7 +86,7 @@ def _extract_tt_error(resp: httpx.Response) -> str:
     return resp.text[:300] or f"HTTP {resp.status_code}"
 
 
-def build_auth_url(niche: str, return_to: str = "/settings") -> str:
+def build_auth_url(niche: str, return_to: str = "/settings", scopes_override: str = "") -> str:
     if niche not in ("podcast", "gaming"):
         raise ValueError("Niche harus podcast atau gaming.")
     if not is_configured():
@@ -106,7 +106,7 @@ def build_auth_url(niche: str, return_to: str = "/settings") -> str:
     params = {
         "client_key": settings.tiktok_client_key.strip(),
         "response_type": "code",
-        "scope": settings.tiktok_scopes.strip() or "user.info.basic,user.info.stats,video.list,video.publish",
+        "scope": scopes_override.strip() or settings.tiktok_scopes.strip() or "user.info.basic,user.info.stats,video.list,video.publish",
         "redirect_uri": settings.resolved_tiktok_redirect_uri,
         "state": state,
         "code_challenge": challenge,

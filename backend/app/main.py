@@ -2005,11 +2005,13 @@ def api_save_analytics_insight(body: SaveInsightBody):
 
 @app.get("/api/tiktok/auth")
 def api_tiktok_auth(
+    request: Request,
     niche: str = Query("podcast", pattern="^(podcast|gaming)$"),
     return_to: str = Query("/settings"),
 ):
+    scopes_override = "user.info.basic,video.publish" if _get_auth_role(request) == "reviewer" else ""
     try:
-        url = tiktok.build_auth_url(niche=niche, return_to=return_to)
+        url = tiktok.build_auth_url(niche=niche, return_to=return_to, scopes_override=scopes_override)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return RedirectResponse(url=url, status_code=302)
