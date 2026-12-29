@@ -372,7 +372,7 @@ export const api = {
 
   setAnalyticsVideoMethod: (body: {
     niche: Niche;
-    platform: "youtube" | "facebook" | "instagram";
+    platform: "youtube" | "facebook" | "instagram" | "tiktok";
     video_id: string;
     method: "api" | "manual" | "";
   }) =>

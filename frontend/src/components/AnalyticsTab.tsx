@@ -23,7 +23,7 @@ import type {
   Niche,
 } from "../types";
 
-type PlatformFilter = "all" | Exclude<AnalyticsPlatformKey, "tiktok">;
+type PlatformFilter = "all" | AnalyticsPlatformKey;
 type SortKey = "views" | "newest" | "likes" | "engagement";
 
 const PLATFORM_META: Record<
@@ -553,8 +553,8 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
                 </div>
 
                 {insight.platform_tips && (
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                    {(["youtube", "facebook", "instagram"] as const).map((plat) => {
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                    {(["youtube", "facebook", "instagram", "tiktok"] as const).map((plat) => {
                       const tip = insight.platform_tips?.[plat];
                       if (!tip) return null;
                       const meta = PLATFORM_META[plat];
@@ -750,8 +750,9 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/5">
-                      {(["youtube", "facebook", "instagram"] as const).map((plat) => {
+                      {(["youtube", "facebook", "instagram", "tiktok"] as const).map((plat) => {
                         const row = mc.by_platform[plat];
+                        if (!row) return null;
                         return (
                           <tr key={plat}>
                             <td className="px-3 py-2 font-bold text-[#F8FAFC]">{PLATFORM_META[plat].label}</td>
@@ -786,6 +787,7 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
                     { key: "youtube", label: "YouTube" },
                     { key: "facebook", label: "Facebook" },
                     { key: "instagram", label: "Instagram" },
+                    { key: "tiktok", label: "TikTok" },
                   ] as { key: PlatformFilter; label: string }[]
                 ).map((item) => (
                   <button

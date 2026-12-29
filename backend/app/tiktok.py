@@ -19,6 +19,7 @@ AUTH_URL = "https://www.tiktok.com/v2/auth/authorize/"
 TOKEN_URL = "https://open.tiktokapis.com/v2/oauth/token/"
 REVOKE_URL = "https://open.tiktokapis.com/v2/oauth/revoke/"
 USER_INFO_URL = "https://open.tiktokapis.com/v2/user/info/"
+VIDEO_LIST_URL = "https://open.tiktokapis.com/v2/video/list/"
 CREATOR_INFO_URL = "https://open.tiktokapis.com/v2/post/publish/creator_info/query/"
 VIDEO_INIT_URL = "https://open.tiktokapis.com/v2/post/publish/video/init/"
 PUBLISH_STATUS_URL = "https://open.tiktokapis.com/v2/post/publish/status/fetch/"
@@ -105,7 +106,7 @@ def build_auth_url(niche: str, return_to: str = "/settings") -> str:
     params = {
         "client_key": settings.tiktok_client_key.strip(),
         "response_type": "code",
-        "scope": settings.tiktok_scopes.strip() or "user.info.basic,video.publish",
+        "scope": settings.tiktok_scopes.strip() or "user.info.basic,user.info.stats,video.list,video.publish",
         "redirect_uri": settings.resolved_tiktok_redirect_uri,
         "state": state,
         "code_challenge": challenge,
@@ -313,6 +314,66 @@ def query_creator_info(niche: str) -> dict[str, Any]:
             },
         )
     return data
+
+
+def fetch_user_stats(access_token: str, include_stats: bool = True) -> dict[str, Any]:
+    fields = "open_id,union_id,avatar_url,display_name"
+    if include_stats:
+        fields += ",follower_count,following_count,likes_count,video_count"
+    with httpx.Client(timeout=20.0) as client:
+        resp = client.get(
+            USER_INFO_URL,
+            params={"fields": fields},
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+    if resp.status_code != 200:
+        raise RuntimeError(_extract_tt_error(resp))
+    body = resp.json()
+    err = body.get("error") or {}
+    if isinstance(err, dict) and err.get("code") not in ("", "ok", None):
+        raise RuntimeError(_extract_tt_error(resp))
+    return (body.get("data") or {}).get("user") or {}
+
+
+def fetch_video_list(access_token: str, max_videos: int = 25) -> list[dict[str, Any]]:
+    fields = (
+        "id,title,video_description,duration,create_time,"
+        "cover_image_url,share_url,view_count,like_count,comment_count,share_count"
+    )
+    out: list[dict[str, Any]] = []
+    cursor: int | None = None
+    with httpx.Client(timeout=25.0) as client:
+        for _ in range(2):
+            remaining = max_videos - len(out)
+            if remaining <= 0:
+                break
+            payload: dict[str, Any] = {"max_count": min(20, remaining)}
+            if cursor is not None:
+                payload["cursor"] = cursor
+            resp = client.post(
+                VIDEO_LIST_URL,
+                params={"fields": fields},
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json; charset=UTF-8",
+                },
+                json=payload,
+            )
+            if resp.status_code != 200:
+                raise RuntimeError(_extract_tt_error(resp))
+            body = resp.json()
+            err = body.get("error") or {}
+            if isinstance(err, dict) and err.get("code") not in ("", "ok", None):
+                raise RuntimeError(_extract_tt_error(resp))
+            data = body.get("data") or {}
+            videos = data.get("videos") or []
+            if isinstance(videos, list):
+                out.extend(videos)
+            next_cursor = data.get("cursor")
+            if not data.get("has_more") or not next_cursor or len(out) >= max_videos:
+                break
+            cursor = int(next_cursor)
+    return out[:max_videos]
 
 
 def _compute_chunks(video_size: int) -> tuple[int, int]:

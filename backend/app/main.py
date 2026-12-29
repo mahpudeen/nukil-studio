@@ -359,7 +359,7 @@ class SaveInsightBody(BaseModel):
 
 class SetVideoMethodBody(BaseModel):
     niche: str = Field(pattern="^(podcast|gaming)$")
-    platform: str = Field(pattern="^(youtube|facebook|instagram)$")
+    platform: str = Field(pattern="^(youtube|facebook|instagram|tiktok)$")
     video_id: str = Field(min_length=1)
     method: str = Field(default="", pattern="^(api|manual|)$")
 

@@ -328,7 +328,7 @@ export type AnalyticsPlatformKey = "youtube" | "facebook" | "instagram" | "tikto
 
 export interface AnalyticsVideoItem {
   id: string;
-  platform: Exclude<AnalyticsPlatformKey, "tiktok">;
+  platform: AnalyticsPlatformKey;
   title: string;
   published_at: string;
   duration_sec: number | null;
@@ -360,12 +360,14 @@ export interface AnalyticsMethodComparison {
   api: MethodBucket;
   manual: MethodBucket;
   untagged: MethodBucket;
-  by_platform: Record<
-    "youtube" | "facebook" | "instagram",
-    {
-      api: MethodBucket;
-      manual: MethodBucket;
-    }
+  by_platform: Partial<
+    Record<
+      AnalyticsPlatformKey,
+      {
+        api: MethodBucket;
+        manual: MethodBucket;
+      }
+    >
   >;
 }
 
@@ -427,6 +429,7 @@ export interface AnalyticsAiInsight {
     youtube?: string;
     facebook?: string;
     instagram?: string;
+    tiktok?: string;
   };
 }
 

@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from . import db
+from . import db, tiktok
 from .config import settings
 
 GRAPH_VERSION = "v21.0"
@@ -480,33 +480,153 @@ def _fetch_instagram(niche: str) -> dict[str, Any]:
 
 def _fetch_tiktok(niche: str) -> dict[str, Any]:
     acc = db.get_tiktok_account(niche)
-    note = (
-        "Metrik views & followers TikTok akan aktif setelah Display API "
-        "(user.info.stats, video.list) ditambahkan & disetujui."
-    )
     if not acc:
-        return _empty_platform("tiktok", note=f"Belum terhubung. {note}")
+        return _empty_platform("tiktok", note="Akun TikTok belum terhubung. Login lewat tab Settings.")
+
     username = str(acc.get("username") or "")
-    return {
-        "platform": "tiktok",
-        "connected": True,
-        "account_name": str(acc.get("display_name") or username),
-        "handle": f"@{username}" if username else "",
-        "avatar_url": str(acc.get("avatar_url") or ""),
-        "profile_url": f"https://www.tiktok.com/@{username}" if username else "",
-        "followers": None,
-        "followers_delta": None,
-        "total_views": None,
-        "views_delta": None,
-        "video_count": None,
-        "recent_views": 0,
-        "recent_likes": 0,
-        "recent_comments": 0,
-        "avg_views": None,
-        "videos": [],
-        "note": note,
-        "error": "",
-    }
+    account_name = str(acc.get("display_name") or username)
+    avatar_url = str(acc.get("avatar_url") or "")
+    profile_url = f"https://www.tiktok.com/@{username}" if username else ""
+
+    try:
+        access_token, acc = tiktok.ensure_access_token(niche)
+        username = str(acc.get("username") or username)
+        account_name = str(acc.get("display_name") or username or account_name)
+        avatar_url = str(acc.get("avatar_url") or avatar_url)
+        profile_url = f"https://www.tiktok.com/@{username}" if username else ""
+
+        granted = {
+            s.strip()
+            for s in str(acc.get("scope") or "").replace(" ", ",").split(",")
+            if s.strip()
+        }
+        has_stats = "user.info.stats" in granted
+        has_videos = "video.list" in granted
+
+        if not has_stats and not has_videos:
+            return {
+                "platform": "tiktok",
+                "connected": True,
+                "account_name": account_name,
+                "handle": f"@{username}" if username else "",
+                "avatar_url": avatar_url,
+                "profile_url": profile_url,
+                "followers": None,
+                "followers_delta": None,
+                "total_views": None,
+                "views_delta": None,
+                "video_count": None,
+                "recent_views": 0,
+                "recent_likes": 0,
+                "recent_comments": 0,
+                "avg_views": None,
+                "videos": [],
+                "note": (
+                    "Scope user.info.stats & video.list belum aktif di token ini. "
+                    "Klik Reconnect TikTok di Settings untuk menarik metrik."
+                ),
+                "error": "",
+            }
+
+        followers: int | None = None
+        video_count: int | None = None
+        videos: list[dict[str, Any]] = []
+        notes: list[str] = []
+
+        if has_stats:
+            u = tiktok.fetch_user_stats(access_token, include_stats=True)
+            followers = _safe_int(u.get("follower_count"))
+            video_count = _safe_int(u.get("video_count"))
+            account_name = str(u.get("display_name") or account_name)
+            avatar_url = str(u.get("avatar_url") or avatar_url)
+        else:
+            notes.append("Scope user.info.stats belum aktif (klik Reconnect TikTok di Settings).")
+
+        recent_views = 0
+        recent_likes = 0
+        recent_comments = 0
+        total_views: int | None = None
+        avg_views: int | None = None
+
+        if has_videos:
+            raw_vids = tiktok.fetch_video_list(access_token, max_videos=25)
+            for item in raw_vids:
+                vid = str(item.get("id") or "")
+                desc = str(item.get("video_description") or "").strip()
+                title = str(item.get("title") or "").strip() or (
+                    desc.splitlines()[0][:120] if desc else f"TikTok {vid}"
+                )
+                ct = _safe_int(item.get("create_time"))
+                published_at = (
+                    dt.datetime.fromtimestamp(ct, tz=dt.timezone.utc).isoformat().replace("+00:00", "Z")
+                    if ct > 0
+                    else ""
+                )
+                views = _safe_int(item.get("view_count"))
+                likes = _safe_int(item.get("like_count"))
+                comments = _safe_int(item.get("comment_count"))
+                shares = _safe_int(item.get("share_count"))
+                eng = round(((likes + comments + shares) / views) * 100, 2) if views > 0 else 0.0
+                url = str(item.get("share_url") or "") or (
+                    f"https://www.tiktok.com/@{username}/video/{vid}" if username and vid else ""
+                )
+                duration_sec = _safe_int(item.get("duration")) or None
+                videos.append(
+                    {
+                        "id": vid,
+                        "platform": "tiktok",
+                        "title": title,
+                        "published_at": published_at,
+                        "duration_sec": duration_sec,
+                        "thumbnail_url": str(item.get("cover_image_url") or ""),
+                        "url": url,
+                        "views": views,
+                        "likes": likes,
+                        "comments": comments,
+                        "engagement_rate": eng,
+                        "caption": desc[:300],
+                    }
+                )
+            recent_views = sum(_safe_int(v["views"]) for v in videos)
+            recent_likes = sum(_safe_int(v["likes"]) for v in videos)
+            recent_comments = sum(_safe_int(v["comments"]) for v in videos)
+            total_views = recent_views
+            avg_views = round(recent_views / len(videos)) if videos else 0
+            if video_count is None:
+                video_count = len(videos)
+            if videos:
+                notes.append(f"Total views dihitung dari {len(videos)} video TikTok terbaru.")
+        else:
+            notes.append("Scope video.list belum aktif (klik Reconnect TikTok di Settings).")
+
+        return {
+            "platform": "tiktok",
+            "connected": True,
+            "account_name": account_name,
+            "handle": f"@{username}" if username else "",
+            "avatar_url": avatar_url,
+            "profile_url": profile_url,
+            "followers": followers,
+            "followers_delta": None,
+            "total_views": total_views,
+            "views_delta": None,
+            "video_count": video_count,
+            "recent_views": recent_views,
+            "recent_likes": recent_likes,
+            "recent_comments": recent_comments,
+            "avg_views": avg_views,
+            "videos": videos,
+            "note": " ".join(notes),
+            "error": "",
+        }
+    except Exception as exc:
+        res = _empty_platform("tiktok", error=str(exc))
+        res["connected"] = True
+        res["account_name"] = account_name
+        res["handle"] = f"@{username}" if username else ""
+        res["avatar_url"] = avatar_url
+        res["profile_url"] = profile_url
+        return res
 
 
 def _norm_key_text(text: str) -> str:
@@ -596,7 +716,7 @@ def _attach_publish_methods(niche: str, videos: list[dict[str, Any]]) -> dict[st
     }
     by_platform: dict[str, dict[str, dict[str, Any]]] = {
         p: {"api": _new_method_bucket(), "manual": _new_method_bucket()}
-        for p in ("youtube", "facebook", "instagram")
+        for p in ("youtube", "facebook", "instagram", "tiktok")
     }
 
     for v in videos:
@@ -819,20 +939,23 @@ def get_niche_analytics(niche: str, force: bool = False) -> dict[str, Any]:
                 data["last_insight"] = db.get_analytics_insight(niche)
                 return data
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         f_yt = pool.submit(_fetch_youtube, niche)
         f_fb = pool.submit(_fetch_facebook, niche)
         f_ig = pool.submit(_fetch_instagram, niche)
+        f_tt = pool.submit(_fetch_tiktok, niche)
         platforms = {
             "youtube": f_yt.result(),
             "facebook": f_fb.result(),
             "instagram": f_ig.result(),
-            "tiktok": _fetch_tiktok(niche),
+            "tiktok": f_tt.result(),
         }
 
     today = _now_wib_date()
     for pname, p in platforms.items():
-        if p.get("connected") and not p.get("error") and pname != "tiktok":
+        if p.get("connected") and not p.get("error") and (
+            p.get("followers") is not None or p.get("total_views") is not None
+        ):
             db.upsert_analytics_snapshot(
                 snapshot_date=today,
                 niche=niche,
@@ -846,7 +969,7 @@ def get_niche_analytics(niche: str, force: bool = False) -> dict[str, Any]:
     snapshots = _apply_deltas(niche, today, platforms)
 
     all_videos: list[dict[str, Any]] = []
-    for pname in ("youtube", "facebook", "instagram"):
+    for pname in ("youtube", "facebook", "instagram", "tiktok"):
         all_videos.extend(platforms[pname].get("videos") or [])
     all_videos.sort(key=lambda v: str(v.get("published_at") or ""), reverse=True)
     method_comparison = _attach_publish_methods(niche, all_videos)

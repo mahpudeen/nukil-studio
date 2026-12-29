@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     tiktok_client_key: str = ""
     tiktok_client_secret: str = ""
     tiktok_redirect_uri: str = ""
-    tiktok_scopes: str = "user.info.basic,video.publish"
+    tiktok_scopes: str = "user.info.basic,user.info.stats,video.list,video.publish"
 
     @property
     def resolved_tiktok_redirect_uri(self) -> str:
