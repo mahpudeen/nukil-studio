@@ -57,7 +57,7 @@ export function GenerateTab({ onJobCreated }: Props) {
     }
   }
 
-  async function handlePickScan(item: ScanItem) {
+  async function handlePickScan(item: ScanItem, chosenPlanner: "auto" | "agy") {
     setError("");
     setSubmitting(true);
     try {
@@ -69,7 +69,7 @@ export function GenerateTab({ onJobCreated }: Props) {
         max_clips: maxClips,
         cold_open: coldOpen,
         auto_upload: autoUpload,
-        planner,
+        planner: chosenPlanner,
       });
       onJobCreated(job);
     } catch (err) {
@@ -256,15 +256,27 @@ export function GenerateTab({ onJobCreated }: Props) {
                   <p className="mt-1 truncate text-sm font-semibold text-[#E2E8F0]">{it.title}</p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => handlePickScan(it)}
-                  disabled={submitting}
-                  className="shrink-0 rounded-xl px-4 py-2 text-xs font-extrabold text-[#0B111E] transition disabled:opacity-60"
-                  style={{ backgroundColor: accent }}
-                >
-                  Pilih &amp; Klip
-                </button>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handlePickScan(it, "agy")}
+                    disabled={submitting}
+                    title="Transcribe di VPS, lalu kurasi momen via AGY (Neon)"
+                    className="rounded-xl px-4 py-2 text-xs font-extrabold text-[#0B111E] transition disabled:opacity-60"
+                    style={{ backgroundColor: accent }}
+                  >
+                    Klip AGY
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePickScan(it, "auto")}
+                    disabled={submitting}
+                    title="Full otomatis pakai Auto LLM (NBytes / KoboiLLM)"
+                    className="rounded-xl border border-white/20 bg-[#182235] px-4 py-2 text-xs font-bold text-[#F8FAFC] transition hover:border-white/40 disabled:opacity-60"
+                  >
+                    Klip Auto
+                  </button>
+                </div>
               </div>
             ))}
           </div>
