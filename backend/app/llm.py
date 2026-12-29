@@ -79,9 +79,18 @@ def _call_provider_json(
 
     with httpx.Client(timeout=timeout, follow_redirects=True) as client:
         resp = client.post(endpoint, headers=headers, json=payload)
-        if resp.status_code == 400 and "reasoning" in resp.text.lower() and "reasoning_effort" in payload:
-            payload.pop("reasoning_effort", None)
-            resp = client.post(endpoint, headers=headers, json=payload)
+        for _ in range(2):
+            if resp.status_code != 400:
+                break
+            low = resp.text.lower()
+            if "reasoning" in low and "reasoning_effort" in payload:
+                payload.pop("reasoning_effort", None)
+                resp = client.post(endpoint, headers=headers, json=payload)
+            elif "temperature" in low and "temperature" in payload:
+                payload.pop("temperature", None)
+                resp = client.post(endpoint, headers=headers, json=payload)
+            else:
+                break
     if resp.status_code in (429, 500, 502, 503, 504):
         raise RuntimeError(f"HTTP {resp.status_code} {resp.text[:160]}")
     resp.raise_for_status()
