@@ -322,7 +322,7 @@ export function DashboardTab({
 
         <button
           type="button"
-          onClick={() => onNavigate("analytics")}
+          onClick={() => onNavigate("published")}
           className="rounded-2xl border border-white/10 bg-[#182235] p-4 text-left transition hover:border-[#08E8F8]/40"
         >
           <div className="flex items-center gap-2 text-[11px] font-bold text-[#94A3B8]">

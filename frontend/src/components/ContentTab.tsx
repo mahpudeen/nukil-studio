@@ -97,6 +97,7 @@ interface Props {
   onSelect: (id: string | null) => void;
   onRefresh: () => void;
   onGoSchedule: () => void;
+  onGoPublished?: (id?: string) => void;
   isReviewer?: boolean;
 }
 
@@ -106,6 +107,7 @@ export function ContentTab({
   onSelect,
   onRefresh,
   onGoSchedule,
+  onGoPublished,
   isReviewer = false,
 }: Props) {
   const [nicheFilter, setNicheFilter] = useState<"all" | "podcast" | "gaming">("all");
@@ -138,11 +140,13 @@ export function ContentTab({
   const [manualUrls, setManualUrls] = useState<Record<string, string>>({});
   const [manualCleanup, setManualCleanup] = useState(true);
   const [manualBusy, setManualBusy] = useState(false);
+  const [lastPublishedId, setLastPublishedId] = useState<string | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return contents.filter((c) => {
+      if (c.status === "published") return false;
       if (nicheFilter !== "all" && c.niche !== nicheFilter) return false;
       if (statusFilter !== "all" && c.status !== statusFilter) return false;
       if (q) {
@@ -154,10 +158,12 @@ export function ContentTab({
   }, [contents, nicheFilter, statusFilter, search]);
 
   useEffect(() => {
-    if (!selectedId && filtered.length > 0) {
+    if ((!selectedId || !contents.some((c) => c.id === selectedId)) && filtered.length > 0) {
       onSelect(filtered[0].id);
+    } else if (selectedId && contents.length === 0) {
+      onSelect(null);
     }
-  }, [selectedId, filtered, onSelect]);
+  }, [selectedId, contents, filtered, onSelect]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -471,7 +477,11 @@ export function ContentTab({
       setManualOpen(false);
       setManualUrls({});
       const freedText = res.freed_mb > 0 ? ` · cleanup ${res.freed_mb} MB` : "";
-      setBusyMsg(`Ditandai Publish Manual (${platforms.map((p) => p.toUpperCase()).join(", ")})${freedText}.`);
+      const prunedText = res.job_pruned ? " · job selesai ikut dibersihkan" : "";
+      setLastPublishedId(detail.id);
+      setBusyMsg(
+        `Konten dipindah ke tab Published (${platforms.map((p) => p.toUpperCase()).join(", ")})${freedText}${prunedText}.`
+      );
       onRefresh();
     } catch (err) {
       setBusyMsg(err instanceof Error ? err.message : "Gagal menandai Publish Manual.");
@@ -519,7 +529,6 @@ export function ContentTab({
             <option value="saved">Saved</option>
             <option value="scheduled">Scheduled</option>
             <option value="publishing">Publishing</option>
-            <option value="published">Published</option>
             <option value="failed">Failed</option>
           </select>
         </div>
@@ -628,8 +637,17 @@ export function ContentTab({
           ) : (
             <>
               {busyMsg && (
-                <div className="rounded-xl border border-[#08E8F8]/35 bg-[#08E8F8]/10 px-4 py-2.5 text-xs text-[#3EEFFF]">
-                  {busyMsg}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#08E8F8]/35 bg-[#08E8F8]/10 px-4 py-2.5 text-xs text-[#3EEFFF]">
+                  <span>{busyMsg}</span>
+                  {lastPublishedId && onGoPublished && (
+                    <button
+                      type="button"
+                      onClick={() => onGoPublished(lastPublishedId)}
+                      className="rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/25"
+                    >
+                      Lihat di Published &rarr;
+                    </button>
+                  )}
                 </div>
               )}
 

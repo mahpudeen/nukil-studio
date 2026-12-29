@@ -67,7 +67,7 @@ function buildCopyText(
 interface Props {
   jobs: Job[];
   selectedId: string | null;
-  onSelect: (id: string) => void;
+  onSelect: (id: string | null) => void;
   onRefresh: () => void;
   savedContentMap?: Map<string, string>;
   onSavedContent?: (contentId?: string) => void;
@@ -106,6 +106,12 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
   const logBoxRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (selectedId && jobs.length > 0 && !jobs.some((j) => j.id === selectedId)) {
+      onSelect(jobs[0].id);
+    }
+  }, [jobs, selectedId, onSelect]);
+
+  useEffect(() => {
     if (!selectedId) {
       setDetail(null);
       setLogs([]);
@@ -121,7 +127,9 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
         setClipsDraft(j.clips || []);
       })
       .catch(() => {
-        if (active) setDetail(null);
+        if (!active) return;
+        setDetail(null);
+        onSelect(jobs.find((j) => j.id !== selectedId)?.id ?? null);
       });
 
     const es = new EventSource(`/api/jobs/${selectedId}/events`);

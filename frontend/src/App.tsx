@@ -3,6 +3,7 @@ import {
   BarChart3,
   CalendarCheck2,
   CalendarClock,
+  CheckCircle2,
   Clapperboard,
   Eye,
   EyeOff,
@@ -33,6 +34,9 @@ const ContentTab = lazy(() =>
 const ScheduleTab = lazy(() =>
   import("./components/ScheduleTab").then((m) => ({ default: m.ScheduleTab }))
 );
+const PublishedTab = lazy(() =>
+  import("./components/PublishedTab").then((m) => ({ default: m.PublishedTab }))
+);
 const AnalyticsTab = lazy(() =>
   import("./components/AnalyticsTab").then((m) => ({ default: m.AnalyticsTab }))
 );
@@ -62,7 +66,12 @@ export default function App() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [contents, setContents] = useState<ContentItem[]>([]);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(initialRoute.jobId);
-  const [selectedContentId, setSelectedContentId] = useState<string | null>(initialRoute.contentId);
+  const [selectedContentId, setSelectedContentId] = useState<string | null>(
+    initialRoute.tab === "content" ? initialRoute.contentId : null
+  );
+  const [selectedPublishedId, setSelectedPublishedId] = useState<string | null>(
+    initialRoute.tab === "published" ? initialRoute.contentId : null
+  );
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [oauthNotice, setOauthNotice] = useState("");
   const [oauthError, setOauthError] = useState("");
@@ -79,10 +88,13 @@ export default function App() {
       if (nextTab === "content" && opts?.contentId !== undefined) {
         setSelectedContentId(opts.contentId);
       }
+      if (nextTab === "published" && opts?.contentId !== undefined) {
+        setSelectedPublishedId(opts.contentId);
+      }
       const targetId =
         nextTab === "jobs"
           ? opts?.jobId
-          : nextTab === "content"
+          : nextTab === "content" || nextTab === "published"
             ? opts?.contentId
             : null;
       const targetPath = buildPath(nextTab, targetId);
@@ -102,7 +114,8 @@ export default function App() {
       const next = parseLocation(window.location.pathname, window.location.search);
       setTab(next.tab);
       setSelectedJobId(next.jobId);
-      setSelectedContentId(next.contentId);
+      setSelectedContentId(next.tab === "content" ? next.contentId : null);
+      setSelectedPublishedId(next.tab === "published" ? next.contentId : null);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -213,7 +226,12 @@ export default function App() {
   }
 
   function handleOpenContent(contentId: string) {
-    navigate("content", { contentId });
+    const match = contents.find((c) => c.id === contentId);
+    if (match?.status === "published") {
+      navigate("published", { contentId });
+    } else {
+      navigate("content", { contentId });
+    }
   }
 
   const savedContentMap = useMemo(() => {
@@ -224,6 +242,16 @@ export default function App() {
     return m;
   }, [contents]);
 
+  const activeContents = useMemo(
+    () => contents.filter((c) => c.status !== "published"),
+    [contents]
+  );
+
+  const publishedContents = useMemo(
+    () => contents.filter((c) => c.status === "published"),
+    [contents]
+  );
+
   const scheduledCount = useMemo(
     () => contents.filter((c) => c.status === "scheduled" || c.status === "publishing").length,
     [contents]
@@ -233,8 +261,9 @@ export default function App() {
     { key: "dashboard", label: "Dashboard", icon: LayoutDashboard },
     { key: "generate", label: "Generate", icon: Sparkles },
     { key: "jobs", label: `Jobs (${jobs.length})`, icon: Clapperboard },
-    { key: "content", label: `Content (${contents.length})`, icon: FolderKanban },
+    { key: "content", label: `Content (${activeContents.length})`, icon: FolderKanban },
     { key: "schedule", label: `Schedule (${scheduledCount})`, icon: CalendarCheck2 },
+    { key: "published", label: `Published (${publishedContents.length})`, icon: CheckCircle2 },
     { key: "analytics", label: "Analytics", icon: BarChart3 },
     { key: "creators", label: "Kreator", icon: Users },
     { key: "autopilot", label: "Autopilot", icon: CalendarClock },
@@ -431,11 +460,12 @@ export default function App() {
           )}
           {tab === "content" && (
             <ContentTab
-              contents={contents}
+              contents={activeContents}
               selectedId={selectedContentId}
               onSelect={(id) => navigate("content", { contentId: id })}
               onRefresh={refresh}
               onGoSchedule={() => navigate("schedule")}
+              onGoPublished={(id) => navigate("published", { contentId: id ?? null })}
               isReviewer={authRole === "reviewer"}
             />
           )}
@@ -444,6 +474,15 @@ export default function App() {
               contents={contents}
               onRefresh={refresh}
               onOpenContent={handleOpenContent}
+            />
+          )}
+          {tab === "published" && (
+            <PublishedTab
+              contents={publishedContents}
+              selectedId={selectedPublishedId}
+              onSelect={(id) => navigate("published", { contentId: id })}
+              onRefresh={refresh}
+              isReviewer={authRole === "reviewer"}
             />
           )}
           {tab === "analytics" && <AnalyticsTab onOpenContent={handleOpenContent} />}

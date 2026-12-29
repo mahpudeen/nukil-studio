@@ -107,8 +107,10 @@ def execute_content_publish(content_id: str, platforms: list[str] | None = None)
         target_platforms = ["youtube", "facebook"]
 
     def log_cb(msg: str, level: str = "info") -> None:
-        entry = db.append_log(content["job_id"], f"[content:{content_id}] {msg}", level)
-        broker.publish(content["job_id"], "log", entry)
+        jid = str(content.get("job_id") or "")
+        if jid and db.get_job(jid):
+            entry = db.append_log(jid, f"[content:{content_id}] {msg}", level)
+            broker.publish(jid, "log", entry)
 
     try:
         res = pipeline.publish_single_content(content, target_platforms, log_cb)
@@ -128,6 +130,7 @@ def execute_content_publish(content_id: str, platforms: list[str] | None = None)
                         "(MP4, thumbnail & caption tetap disimpan).",
                         "info",
                     )
+                pipeline.maybe_prune_published_job(str(updated.get("job_id") or ""))
         else:
             db.update_content(
                 content_id,

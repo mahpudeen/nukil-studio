@@ -536,6 +536,35 @@ def cleanup_published_content_artifacts(content: dict[str, Any]) -> int:
     return freed
 
 
+def maybe_prune_published_job(job_id: str) -> bool:
+    """Hapus row job dari DB (beserta log) jika semua content turunannya sudah published; workdir/out/ tetap aman."""
+    if not job_id:
+        return False
+    job = db.get_job(job_id)
+    if not job:
+        return False
+    if job.get("status") in ("queued", "running", "awaiting_plan", "uploading"):
+        return False
+    siblings = [
+        c for c in db.list_contents(limit=500)
+        if str(c.get("job_id") or "") == job_id
+    ]
+    if not siblings or not all(c.get("status") == "published" for c in siblings):
+        return False
+    cleanup_published_content_artifacts(siblings[0])
+    db.delete_job(job_id)
+    return True
+
+
+def prune_all_published_jobs() -> int:
+    """Bersihkan semua job lama yang seluruh content turunannya sudah published."""
+    pruned = 0
+    for j in db.list_jobs(limit=500):
+        if maybe_prune_published_job(str(j.get("id") or "")):
+            pruned += 1
+    return pruned
+
+
 def run_job_pipeline(job: dict[str, Any], log_cb: LogFn, progress_cb: ProgressFn) -> dict[str, Any]:
     job_id = job["id"]
     niche = job["niche"]

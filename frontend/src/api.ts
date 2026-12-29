@@ -297,7 +297,7 @@ export const api = {
       cleanup_raw?: boolean;
     }
   ) =>
-    req<{ ok: boolean; content: ContentItem; freed_mb: number }>(
+    req<{ ok: boolean; content: ContentItem; freed_mb: number; job_pruned?: boolean }>(
       `/api/contents/${contentId}/mark-published`,
       {
         method: "POST",

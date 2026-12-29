@@ -4,6 +4,7 @@ export type TabKey =
   | "jobs"
   | "content"
   | "schedule"
+  | "published"
   | "analytics"
   | "creators"
   | "autopilot"
@@ -15,6 +16,7 @@ export const VALID_TABS: TabKey[] = [
   "jobs",
   "content",
   "schedule",
+  "published",
   "analytics",
   "creators",
   "autopilot",
@@ -27,6 +29,7 @@ export const TAB_TITLES: Record<TabKey, string> = {
   jobs: "Jobs",
   content: "Content",
   schedule: "Schedule",
+  published: "Published",
   analytics: "Analytics",
   creators: "Kreator",
   autopilot: "Autopilot",
@@ -64,7 +67,7 @@ export function parseLocation(pathname: string, search: string): ParsedRoute {
     return {
       tab: seg0,
       jobId: seg0 === "jobs" ? seg1 : null,
-      contentId: seg0 === "content" ? seg1 : null,
+      contentId: seg0 === "content" || seg0 === "published" ? seg1 : null,
       isLegacyQuery: false,
     };
   }
@@ -76,7 +79,7 @@ export function parseLocation(pathname: string, search: string): ParsedRoute {
     return {
       tab: tabParam,
       jobId: tabParam === "jobs" ? jobParam : null,
-      contentId: tabParam === "content" ? contentParam : null,
+      contentId: tabParam === "content" || tabParam === "published" ? contentParam : null,
       isLegacyQuery: true,
     };
   }
@@ -104,6 +107,9 @@ export function buildPath(tab: TabKey, id?: string | null): string {
   }
   if (tab === "content" && id) {
     return `/content/${encodeURIComponent(id)}`;
+  }
+  if (tab === "published" && id) {
+    return `/published/${encodeURIComponent(id)}`;
   }
   return `/${tab}`;
 }

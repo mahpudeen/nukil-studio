@@ -326,7 +326,8 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
                         onClick={() => onOpenContent(item.id)}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC] hover:border-[#08E8F8]"
                       >
-                        <Pencil className="h-3.5 w-3.5" /> Edit / Improve
+                        <Pencil className="h-3.5 w-3.5" />{" "}
+                        {item.status === "published" ? "Lihat di Published" : "Edit / Improve"}
                       </button>
 
                       {item.status === "scheduled" && (

@@ -57,6 +57,7 @@ async def lifespan(_: FastAPI):
     settings.ensure_dirs()
     db.init_db()
     db.reset_stale_publishing_contents()
+    pipeline.prune_all_published_jobs()
     broker.set_loop(asyncio.get_running_loop())
     worker.start()
     scheduler.start()
@@ -1462,6 +1463,18 @@ def api_delete_content(content_id: str):
         raise HTTPException(status_code=409, detail="Tidak dapat menghapus content yang sedang dipublish.")
     db.delete_content(content_id)
     scheduler.sync_content_schedules()
+    job_id = str(content.get("job_id") or "")
+    if job_id:
+        pipeline.maybe_prune_published_job(job_id)
+    workdir_str = str(content.get("workdir") or "").strip()
+    if workdir_str:
+        has_sibling = any(
+            str(c.get("workdir") or "").strip() == workdir_str
+            for c in db.list_contents(limit=500)
+        )
+        has_job = bool(job_id and db.get_job(job_id))
+        if not has_sibling and not has_job:
+            shutil.rmtree(Path(workdir_str), ignore_errors=True)
     return {"deleted": True}
 
 
@@ -1557,7 +1570,8 @@ def api_mark_content_published(content_id: str, body: MarkPublishedBody):
             msg += f" · cleanup {freed_mb} MB (MP4, thumbnail & caption tetap disimpan)."
         entry = db.append_log(content["job_id"], msg, "info")
         broker.publish(content["job_id"], "log", entry)
-    return {"ok": True, "content": updated, "freed_mb": freed_mb}
+    job_pruned = pipeline.maybe_prune_published_job(str(updated.get("job_id") or "")) if updated else False
+    return {"ok": True, "content": updated, "freed_mb": freed_mb, "job_pruned": job_pruned}
 
 
 @app.get("/api/contents/{content_id}/files/{filename}")
