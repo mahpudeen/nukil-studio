@@ -645,6 +645,7 @@ def run_job_pipeline(job: dict[str, Any], log_cb: LogFn, progress_cb: ProgressFn
                 creator_name=uploader,
                 max_clips=max_clips,
                 use_cold_open=use_cold_open,
+                warn_cb=lambda msg: log_cb(msg, "warn"),
             )
             photo_plan_dir = workdir / "photos"
             photo_plan_dir.mkdir(parents=True, exist_ok=True)
@@ -664,6 +665,7 @@ def run_job_pipeline(job: dict[str, Any], log_cb: LogFn, progress_cb: ProgressFn
                 creator_name=uploader,
                 max_clips=max_clips,
                 use_cold_open=use_cold_open,
+                warn_cb=lambda msg: log_cb(msg, "warn"),
             )
         total_tokens += toks
         log_cb(f"LLM ({used_model}) memilih {len(clips)} klip ({toks} token).", "info")

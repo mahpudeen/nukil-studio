@@ -37,6 +37,8 @@ def _build_candidates() -> list[tuple[str, str, str, str]]:
         if settings.llm_model.strip():
             out.append(("NBytes", base, key, settings.llm_model.strip()))
         fb = settings.llm_fallback_model.strip()
+        if fb == "deepseek-v4.1-flash-fast-hemat":
+            fb = "deepseek-v4.1-flash-1214-hemat"
         if fb and fb != settings.llm_model.strip():
             out.append(("NBytes", base, key, fb))
     if settings.llm_backup_api_key.strip() and settings.llm_backup_base_url.strip():
@@ -66,41 +68,53 @@ def _call_provider_json(
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
+    is_nbytes = "nbytes" in base_url.lower()
+    effective_max_tokens = max(max_tokens, 8192) if (is_nbytes and max_tokens >= 2048) else max_tokens
     payload: dict[str, Any] = {
         "model": model,
         "temperature": temperature,
-        "max_tokens": max_tokens,
+        "max_tokens": effective_max_tokens,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
     }
-    if "nbytes" in base_url.lower():
+    if is_nbytes:
         payload["reasoning_effort"] = "low"
 
     with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-        resp = client.post(endpoint, headers=headers, json=payload)
-        for _ in range(2):
-            if resp.status_code != 400:
+        for attempt in range(2):
+            resp = client.post(endpoint, headers=headers, json=payload)
+            for _ in range(2):
+                if resp.status_code != 400:
+                    break
+                low = resp.text.lower()
+                if "reasoning" in low and "reasoning_effort" in payload:
+                    payload.pop("reasoning_effort", None)
+                    resp = client.post(endpoint, headers=headers, json=payload)
+                elif "temperature" in low and "temperature" in payload:
+                    payload.pop("temperature", None)
+                    resp = client.post(endpoint, headers=headers, json=payload)
+                else:
+                    break
+            if resp.status_code in (429, 500, 502, 503, 504):
+                raise RuntimeError(f"HTTP {resp.status_code} {resp.text[:160]}")
+            resp.raise_for_status()
+            data = resp.json()
+            choice = data["choices"][0]
+            finish_reason = choice.get("finish_reason") or ""
+            msg = choice["message"]
+            content = (msg.get("content") or "").strip()
+            reasoning_len = len(msg.get("reasoning_content") or "")
+            if content:
                 break
-            low = resp.text.lower()
-            if "reasoning" in low and "reasoning_effort" in payload:
-                payload.pop("reasoning_effort", None)
-                resp = client.post(endpoint, headers=headers, json=payload)
-            elif "temperature" in low and "temperature" in payload:
-                payload.pop("temperature", None)
-                resp = client.post(endpoint, headers=headers, json=payload)
-            else:
-                break
-    if resp.status_code in (429, 500, 502, 503, 504):
-        raise RuntimeError(f"HTTP {resp.status_code} {resp.text[:160]}")
-    resp.raise_for_status()
-    data = resp.json()
-    choice = data["choices"][0]
-    finish_reason = choice.get("finish_reason") or ""
-    content = (choice["message"].get("content") or "").strip()
-    if not content:
-        raise RuntimeError(f"content kosong (finish_reason={finish_reason})")
+            if attempt == 0:
+                if finish_reason == "length":
+                    payload["max_tokens"] = max(effective_max_tokens, 10240)
+                continue
+            raise RuntimeError(
+                f"content kosong (finish_reason={finish_reason}, reasoning_len={reasoning_len})"
+            )
     usage = data.get("usage") or {}
     tokens = int(usage.get("total_tokens") or (usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)))
     return _extract_json(content), tokens, f"{provider}/{model}"
@@ -139,6 +153,7 @@ def chat_json(
     max_tokens: int = 4096,
     temperature: float = 0.35,
     validator: Callable[[Any], bool] | None = None,
+    warn_cb: Callable[[str], None] | None = None,
 ) -> tuple[Any, int, str]:
     """Panggil NBytes lalu failover otomatis ke KoboiLLM bila gagal atau format tidak valid."""
     candidates = _build_candidates()
@@ -146,7 +161,8 @@ def chat_json(
         raise RuntimeError("LLM_API_KEY maupun LLM_BACKUP_API_KEY belum diisi di .env")
 
     errors: list[str] = []
-    for provider, base_url, api_key, model in candidates:
+    total = len(candidates)
+    for idx, (provider, base_url, api_key, model) in enumerate(candidates):
         try:
             parsed, tokens, label = _call_provider_json(
                 provider=provider,
@@ -160,11 +176,17 @@ def chat_json(
             )
             if validator is not None and not validator(parsed):
                 snippet = json.dumps(parsed, ensure_ascii=False)[:140]
-                errors.append(f"{provider}/{model}: format tidak valid ({type(parsed).__name__}: {snippet})")
+                err_msg = f"{provider}/{model}: format tidak valid ({type(parsed).__name__}: {snippet})"
+                errors.append(err_msg)
+                if warn_cb and idx < total - 1:
+                    warn_cb(f"LLM failover: {err_msg}")
                 continue
             return parsed, tokens, label
         except Exception as exc:
-            errors.append(f"{provider}/{model}: {exc}")
+            err_msg = f"{provider}/{model}: {exc}"
+            errors.append(err_msg)
+            if warn_cb and idx < total - 1:
+                warn_cb(f"LLM failover: {err_msg}")
             continue
 
     raise RuntimeError("Semua model LLM gagal: " + " | ".join(errors))
@@ -256,6 +278,7 @@ def pick_clips(
     creator_name: str,
     max_clips: int = 2,
     use_cold_open: bool = True,
+    warn_cb: Callable[[str], None] | None = None,
 ) -> tuple[list[dict[str, Any]], int, str]:
     brand_tag = "#nukilpodcast" if niche == "podcast" else "#nukilgaming"
     layout_default = "face" if niche == "podcast" else "split"
@@ -269,7 +292,7 @@ def pick_clips(
 Niche: Nukil {niche.title()}
 Judul Sumber: {video_title}
 Kreator: {creator_name}
-Target Jumlah Klip: 1 sampai {max_clips} klip terbaik yang tidak tumpang tindih. Jangan memaksa {max_clips} jika hanya 1 momen benar-benar kuat. WAJIB pilih minimal 1 klip terbaik dari kandidat yang ada (JANGAN balas array kosong []).
+Target Jumlah Klip: WAJIB pilih TEPAT {max_clips} klip terbaik dari kandidat/segmen BERBEDA yang tidak tumpang tindih. Hanya boleh kurang dari {max_clips} jika jumlah kandidat transkrip yang tersedia memang kurang dari {max_clips}. DILARANG mengembalikan 1 klip saja bila tersedia >= {max_clips} kandidat berbeda, dan DILARANG balas array kosong [].
 
 Aturan Keutuhan Cerita (WAJIB):
 {story_rules}
@@ -312,6 +335,7 @@ Transkrip kandidat (dengan timestamp detik absolut):
         max_tokens=4096,
         temperature=0.4,
         validator=lambda p: bool(_normalize_clip_list(p)),
+        warn_cb=warn_cb,
     )
     clips = _normalize_clip_list(parsed)
     if not clips:
@@ -591,6 +615,7 @@ def pick_clips_and_photo(
     creator_name: str,
     max_clips: int = 2,
     use_cold_open: bool = True,
+    warn_cb: Callable[[str], None] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], int, str]:
     """Select video clips AND evaluate whether this video suits a single/carousel photo post in 1 LLM call."""
     brand_tag = "#nukilpodcast" if niche == "podcast" else "#nukilgaming"
@@ -607,7 +632,7 @@ def pick_clips_and_photo(
 Niche: Nukil {niche.title()}
 Judul Sumber: {video_title}
 Kreator: {creator_name}
-Target Jumlah Klip Video: 1 sampai {max_clips} klip terbaik yang tidak tumpang tindih.
+Target Jumlah Klip Video: WAJIB pilih TEPAT {max_clips} klip terbaik dari kandidat/segmen BERBEDA yang tidak tumpang tindih. Hanya boleh kurang dari {max_clips} jika jumlah kandidat transkrip memang kurang dari {max_clips}. DILARANG mengembalikan 1 klip saja bila tersedia >= {max_clips} kandidat berbeda.
 
 ATURAN KLIP VIDEO (WAJIB):
 {story_rules}
@@ -683,6 +708,7 @@ Transkrip kandidat (timestamp detik absolut):
         max_tokens=4096,
         temperature=0.35,
         validator=lambda p: isinstance(p, dict) and bool(_normalize_clip_list(p.get("clips"))),
+        warn_cb=warn_cb,
     )
     if not isinstance(parsed, dict):
         raise RuntimeError("Output LLM bukan object clips+photo valid.")

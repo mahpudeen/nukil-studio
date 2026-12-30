@@ -25,12 +25,12 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://www.nbytes.id/v1"
     llm_api_key: str = ""
     llm_model: str = "deepseek-v4.1-flash-hemat"
-    llm_fallback_model: str = "deepseek-v4.1-flash-fast-hemat"
+    llm_fallback_model: str = "deepseek-v4.1-flash-1214-hemat"
 
     llm_backup_base_url: str = "https://api.koboillm.com/v1"
     llm_backup_api_key: str = ""
-    llm_backup_model: str = "gpt-6-luna"
-    llm_backup_fallback_model: str = "gemini-2.5-flash"
+    llm_backup_model: str = "gemini-4-argon"
+    llm_backup_fallback_model: str = "gpt-6.2-sol"
 
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
