@@ -35,7 +35,6 @@ export function GenerateTab({ onJobCreated, onOpenJobs }: Props) {
   const [url, setUrl] = useState("");
   const [maxClips, setMaxClips] = useState(2);
   const [coldOpen, setColdOpen] = useState(true);
-  const [autoUpload, setAutoUpload] = useState(false);
   const [analyzePhoto, setAnalyzePhoto] = useState(false);
   const [planner, setPlanner] = useState<"auto" | "agy">("auto");
   const [submitting, setSubmitting] = useState(false);
@@ -92,7 +91,7 @@ export function GenerateTab({ onJobCreated, onOpenJobs }: Props) {
         source_url: url.trim(),
         max_clips: maxClips,
         cold_open: coldOpen,
-        auto_upload: autoUpload,
+        auto_upload: false,
         planner,
         analyze_photo: analyzePhoto,
       });
@@ -134,7 +133,7 @@ export function GenerateTab({ onJobCreated, onOpenJobs }: Props) {
         creator_slug: item.creator_slug,
         max_clips: maxClips,
         cold_open: coldOpen,
-        auto_upload: autoUpload,
+        auto_upload: false,
         planner: chosenPlanner,
         analyze_photo: analyzePhoto,
       });
@@ -269,16 +268,6 @@ export function GenerateTab({ onJobCreated, onOpenJobs }: Props) {
               className="h-4 w-4 accent-fuchsia-500"
             />
             Analisa Konten Foto
-          </label>
-
-          <label className="flex cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
-              checked={autoUpload}
-              onChange={(e) => setAutoUpload(e.target.checked)}
-              className="h-4 w-4 accent-[#FF8A00]"
-            />
-            Auto-upload YT &amp; FB setelah render
           </label>
         </div>
       </form>

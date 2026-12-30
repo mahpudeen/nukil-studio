@@ -151,7 +151,7 @@ export function SettingsTab({ health, onRefresh, oauthNotice, oauthError }: Prop
               <Link2 className="h-4 w-4 text-[#08E8F8]" /> Koneksi Akun Sosmed
             </h2>
             <p className="mt-0.5 text-xs text-[#94A3B8]">
-              Status token YouTube Shorts, Facebook Reels, Instagram Reels, dan TikTok Direct Post per kanal.
+              YouTube, Facebook &amp; Instagram hanya Read-Only untuk Analytics (upload API dinonaktifkan). TikTok mendukung Analytics &amp; Direct Post.
             </p>
           </div>
           {social && (
@@ -231,25 +231,18 @@ export function SettingsTab({ health, onRefresh, oauthNotice, oauthError }: Prop
                         {st?.instagram?.connected && (
                           <p className="truncate text-[11px] text-[#94A3B8]">
                             @{st.instagram.username || st.instagram.ig_user_id}
-                            {st.instagram.has_publish_perm ? "" : " · izin publish kurang"}
                           </p>
                         )}
                       </div>
                     </div>
                     <span
                       className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                        st?.instagram?.connected && st.instagram.has_publish_perm
+                        st?.instagram?.connected
                           ? "bg-emerald-500/15 text-emerald-300"
-                          : st?.instagram?.connected
-                          ? "bg-amber-500/15 text-amber-300"
                           : "bg-slate-500/20 text-slate-300"
                       }`}
                     >
-                      {st?.instagram?.connected && st.instagram.has_publish_perm
-                        ? "Terhubung"
-                        : st?.instagram?.connected
-                        ? "Perlu izin"
-                        : "Belum"}
+                      {st?.instagram?.connected ? "Terhubung" : "Belum"}
                     </span>
                   </div>
 
@@ -265,7 +258,7 @@ export function SettingsTab({ health, onRefresh, oauthNotice, oauthError }: Prop
                           />
                         ) : null}
                         <div className="min-w-0">
-                          <p className="font-bold text-[#F8FAFC]">TikTok (Direct Post)</p>
+                          <p className="font-bold text-[#F8FAFC]">TikTok (Analytics &amp; Direct Post)</p>
                           {tt?.connected && (
                             <p className="truncate text-[11px] text-[#94A3B8]">
                               {tt.display_name || "TikTok User"}

@@ -218,17 +218,6 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
     }
   }
 
-  async function handleUpload(platform: "youtube" | "facebook" | "instagram") {
-    if (!detail) return;
-    setNotice("");
-    try {
-      await api.uploadJob(detail.id, platform);
-      setNotice(`Upload ke ${platform.toUpperCase()} dimulai.`);
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Gagal memulai upload");
-    }
-  }
-
   async function handleCleanup() {
     if (!detail) return;
     try {
@@ -655,27 +644,6 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
                     >
                       {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
                       Simpan Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleUpload("youtube")}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF8A00] px-3.5 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-[#FFA033]"
-                    >
-                      <UploadCloud className="h-3.5 w-3.5" /> Upload YT
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleUpload("facebook")}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#08E8F8] px-3.5 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-[#47F0FF]"
-                    >
-                      <UploadCloud className="h-3.5 w-3.5" /> Upload FB
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleUpload("instagram")}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-pink-500 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-pink-600"
-                    >
-                      <UploadCloud className="h-3.5 w-3.5" /> Upload IG
                     </button>
                   </div>
                 </div>

@@ -132,7 +132,7 @@ export function ContentTab({
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState<"" | "youtube" | "facebook" | "instagram" | "tiktok" | "pin">("");
   const [guardWarning, setGuardWarning] = useState<{
-    action: "schedule" | "publish";
+    action: "schedule";
     reasons: string[];
     suggested_slot: string;
   } | null>(null);
@@ -330,25 +330,6 @@ export function ContentTab({
       /* ignore */
     }
     return null;
-  }
-
-  async function handlePublishNow(force = false) {
-    if (!detail) return;
-    setBusyMsg("");
-    setGuardWarning(null);
-    try {
-      await api.publishContentNow(detail.id, platforms, force);
-      setDetail((prev) => (prev ? { ...prev, status: "publishing", platforms } : prev));
-      setBusyMsg(`Publish sekarang dimulai ke ${platforms.map((p) => p.toUpperCase()).join(" & ")}...`);
-      onRefresh();
-    } catch (err) {
-      const g = _tryParseGuard(err);
-      if (g) {
-        setGuardWarning({ action: "publish", ...g });
-      } else {
-        setBusyMsg(err instanceof Error ? err.message : "Gagal publish");
-      }
-    }
   }
 
   async function handleSchedule(force = false, overrideSlot?: string) {
@@ -799,11 +780,16 @@ export function ContentTab({
                     </div>
                   </div>
 
-                  {/* Publish & Schedule Box */}
+                  {/* Antrean Jadwal Upload (AGY / Manual) */}
                   <div className="space-y-3 rounded-2xl border border-[#08E8F8]/30 bg-[#121926] p-4">
-                    <p className="text-xs font-bold tracking-wider text-[#3EEFFF] uppercase">
-                      Publish &amp; Jadwal Tayang
-                    </p>
+                    <div>
+                      <p className="text-xs font-bold tracking-wider text-[#3EEFFF] uppercase">
+                        Antrean Jadwal Upload (AGY / Manual)
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+                        Upload via API dinonaktifkan. Masukkan ke tab Schedule untuk upload via AGY Browser (Native Schedule) atau tandai Publish Manual.
+                      </p>
+                    </div>
 
                     <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-[#CBD5E1]">
                       {detail.media_type === "photo" || detail.media_type === "carousel" ? (
@@ -845,23 +831,16 @@ export function ContentTab({
                           ? "Instagram Photo"
                           : "Instagram Reels"}
                       </label>
-                      {!isReviewer && (
-                        <label className="flex cursor-pointer items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={platforms.includes("tiktok")}
-                            onChange={() => togglePlatform("tiktok")}
-                            className="h-4 w-4 accent-white"
-                          />
-                          TikTok
-                        </label>
-                      )}
+                      <label className="flex cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={platforms.includes("tiktok")}
+                          onChange={() => togglePlatform("tiktok")}
+                          className="h-4 w-4 accent-white"
+                        />
+                        TikTok
+                      </label>
                     </div>
-                    {isReviewer && (
-                      <p className="text-[11px] text-[#94A3B8]">
-                        Untuk TikTok, gunakan tombol Publish TikTok (Direct Post) untuk memilih privasi &amp; persetujuan secara manual.
-                      </p>
-                    )}
 
                     <div className="flex flex-wrap items-end gap-2.5">
                       <div className="flex-1 min-w-[190px]">
@@ -883,32 +862,20 @@ export function ContentTab({
                         className="inline-flex items-center gap-1.5 rounded-xl bg-[#08E8F8] px-4 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-[#47F0FF] disabled:opacity-50"
                       >
                         <CalendarClock className="h-3.5 w-3.5" />
-                        {detail.status === "scheduled" ? "Update Jadwal" : "Schedule"}
+                        {detail.status === "scheduled" ? "Update Jadwal" : "Jadwalkan Upload (AGY)"}
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => handlePublishNow(false)}
-                        disabled={isPublishing || isJobBusy}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF8A00] px-4 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-[#FFA033] disabled:opacity-50"
-                      >
-                        {isPublishing ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
+                      {detail.media_type !== "photo" && detail.media_type !== "carousel" && (
+                        <button
+                          type="button"
+                          onClick={() => setTtModalOpen(true)}
+                          disabled={isJobBusy}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-slate-200 disabled:opacity-50"
+                        >
                           <Send className="h-3.5 w-3.5" />
-                        )}
-                        Publish Now
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setTtModalOpen(true)}
-                        disabled={isJobBusy}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-slate-200 disabled:opacity-50"
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                        Publish TikTok (Direct Post)
-                      </button>
+                          Publish TikTok (Direct Post)
+                        </button>
+                      )}
 
                       {!isReviewer && (
                         <button
@@ -956,11 +923,7 @@ export function ContentTab({
                           )}
                           <button
                             type="button"
-                            onClick={() =>
-                              guardWarning.action === "schedule"
-                                ? handleSchedule(true)
-                                : handlePublishNow(true)
-                            }
+                            onClick={() => handleSchedule(true)}
                             className="rounded-lg border border-amber-300/50 bg-amber-500/20 px-3 py-1 text-[11px] font-bold text-amber-100"
                           >
                             Tetap Lanjutkan (Force)

@@ -31,7 +31,7 @@ def run_autopilot_niche(niche: str) -> dict[str, Any]:
         job_id=job_id,
         niche=niche,
         source_url=candidate["url"],
-        auto_upload=bool(sched.get("auto_upload")),
+        auto_upload=False,
         options={
             "max_clips": int(sched.get("max_clips") or 2),
             "cold_open": True,
@@ -93,54 +93,7 @@ def parse_scheduled_wib(raw: str) -> dt.datetime:
 
 
 def execute_content_publish(content_id: str, platforms: list[str] | None = None) -> None:
-    content = db.get_content(content_id)
-    if not content:
-        return
-    if content["status"] == "publishing":
-        # Allow thread triggered directly after API already marked status='publishing'
-        pass
-    else:
-        db.update_content(content_id, status="publishing", error="")
-
-    target_platforms = [p for p in (platforms or content.get("platforms") or ["youtube", "facebook"]) if p in ("youtube", "facebook", "instagram", "tiktok")]
-    if not target_platforms:
-        target_platforms = ["youtube", "facebook"]
-
-    def log_cb(msg: str, level: str = "info") -> None:
-        jid = str(content.get("job_id") or "")
-        if jid and db.get_job(jid):
-            entry = db.append_log(jid, f"[content:{content_id}] {msg}", level)
-            broker.publish(jid, "log", entry)
-
-    try:
-        res = pipeline.publish_single_content(content, target_platforms, log_cb)
-        if res["all_ok"]:
-            updated = db.update_content(
-                content_id,
-                status="published",
-                published_at=db.now_iso(),
-                publish_results=res["results"],
-                error="",
-            )
-            if updated:
-                freed = pipeline.cleanup_published_content_artifacts(updated)
-                if freed > 0:
-                    log_cb(
-                        f"Auto-cleanup raw selesai: {freed / (1024 * 1024):.1f} MB dibebaskan "
-                        "(MP4, thumbnail & caption tetap disimpan).",
-                        "info",
-                    )
-                pipeline.maybe_prune_published_job(str(updated.get("job_id") or ""))
-        else:
-            db.update_content(
-                content_id,
-                status="failed",
-                publish_results=res["results"],
-                error=res["error"] or "Sebagian atau semua platform gagal publish.",
-            )
-    except Exception as exc:
-        log_cb(f"ERROR publish content {content_id}: {exc}", "error")
-        db.update_content(content_id, status="failed", error=str(exc))
+    raise RuntimeError("Upload via API dinonaktifkan. Gunakan alur upload manual / AGY Browser.")
 
 
 def _safe_publish_content(content_id: str) -> None:
@@ -154,24 +107,7 @@ def sync_content_schedules() -> None:
     for j in _scheduler.get_jobs():
         if j.id.startswith("content_sched_"):
             j.remove()
-    now_wib = dt.datetime.now(WIB)
-    for c in db.list_contents(status="scheduled", limit=500):
-        sched_raw = str(c.get("scheduled_at") or "").strip()
-        if not sched_raw:
-            continue
-        try:
-            run_dt = parse_scheduled_wib(sched_raw)
-        except ValueError:
-            continue
-        if run_dt <= now_wib:
-            continue
-        _scheduler.add_job(
-            _safe_publish_content,
-            trigger=DateTrigger(run_date=run_dt, timezone="Asia/Jakarta"),
-            args=[c["id"]],
-            id=f"content_sched_{c['id']}",
-            replace_existing=True,
-        )
+    return
 
 
 def start() -> None:

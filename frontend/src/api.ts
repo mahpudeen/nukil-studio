@@ -107,11 +107,6 @@ export const api = {
       body: JSON.stringify({ clip }),
     }),
 
-  uploadJob: (id: string, platform: "youtube" | "facebook" | "instagram") =>
-    req<{ started: boolean; platform: string }>(`/api/jobs/${id}/upload/${platform}`, {
-      method: "POST",
-    }),
-
   cleanupJob: (id: string) => req<{ ok: boolean; freed_mb: number }>(`/api/jobs/${id}/cleanup`, { method: "POST" }),
 
   generateJobPhoto: (
@@ -281,13 +276,6 @@ export const api = {
   unscheduleContent: (contentId: string) =>
     req<ContentItem>(`/api/contents/${contentId}/unschedule`, { method: "POST" }),
 
-  publishContentNow: (contentId: string, platforms?: PlatformTarget[], force = false) =>
-    req<{ started: boolean; content_id: string; platforms: string[] }>(`/api/contents/${contentId}/publish`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...(platforms ? { platforms } : {}), force }),
-    }),
-
   markContentManualPublished: (
     contentId: string,
     body: {
@@ -295,9 +283,10 @@ export const api = {
       urls?: Record<string, string>;
       note?: string;
       cleanup_raw?: boolean;
+      partial?: boolean;
     }
   ) =>
-    req<{ ok: boolean; content: ContentItem; freed_mb: number; job_pruned?: boolean }>(
+    req<{ ok: boolean; partial?: boolean; content: ContentItem; freed_mb: number; job_pruned?: boolean }>(
       `/api/contents/${contentId}/mark-published`,
       {
         method: "POST",

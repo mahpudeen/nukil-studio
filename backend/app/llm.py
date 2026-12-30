@@ -195,6 +195,26 @@ def test_connection() -> dict[str, Any]:
     return {"ok": False, "error": err_summary, "providers": results}
 
 
+def _clip_story_rules(niche: str) -> str:
+    if niche == "gaming":
+        return (
+            "- **1 KLIP = 1 MOMEN / 1 KEJADIAN / 1 ROUND UTUH (WAJIB)**: Dilarang keras menggabungkan 2 momen/kejadian/round/jumpscare terpisah dalam 1 klip. "
+            "Jika 1 kejadian/round selesai cepat (mis. 15–22 detik), potong di situ — JANGAN dipanjangkan sampai masuk round/kejadian berikutnya.\n"
+            "- **WAJIB TUNTAS (ANTI POTONG TENGAH)**: Mulai tepat di awal kalimat/aksi pemicu (potong intro kosong, jangan mulai di tengah kalimat), "
+            "akhiri HANYA setelah reaksi/kejadian tuntas dan potong tepat sebelum transisi ke round/topik lain. Jika momen masih menggantung di ujung window transkrip, SKIP kandidat itu.\n"
+            "- **Durasi fleksibel**: ideal **15–45 detik** (maks ~55 detik hanya jika 1 kejadian/round yang sama terus menegang tanpa jeda kosong). Prioritas keutuhan 1 momen > angka durasi."
+        )
+    return (
+        "- **1 KLIP = 1 TOPIK / 1 CERITA UTUH (WAJIB)**: Dilarang keras menggabungkan 2 topik obrolan berbeda dalam 1 klip. "
+        "Fokus pada 1 argumen/cerita/punchline utuh.\n"
+        "- **WAJIB TUNTAS (ANTI POTONG TENGAH OBROLAN)**: Mulai tepat di awal kalimat pembuka/pemicu topik (potong sapaan/basa-basi kosong, jangan mulai di tengah kalimat). "
+        'Akhiri HANYA setelah kalimat, punchline, atau kesimpulan topik benar-benar selesai — potong tepat di jeda sebelum pindah ke topik lain (mis. sebelum *"nah sekarang..."*, *"lanjut..."*, *"oke..."*). '
+        "Jika obrolan masih terpotong ujung window transkrip, SKIP kandidat itu.\n"
+        "- **Durasi fleksibel**: ideal **25–65 detik** (boleh sampai ~75 detik jika 1 cerita/poin memang baru tuntas di situ tanpa jeda kosong; "
+        "jika 1 topik <25 detik tapi sudah tuntas penuh, potong di situ). Prioritas keutuhan 1 topik > angka durasi."
+    )
+
+
 def pick_clips(
     niche: str,
     segments_text: str,
@@ -205,6 +225,7 @@ def pick_clips(
 ) -> tuple[list[dict[str, Any]], int, str]:
     brand_tag = "#nukilpodcast" if niche == "podcast" else "#nukilgaming"
     layout_default = "face" if niche == "podcast" else "split"
+    story_rules = _clip_story_rules(niche)
 
     system_prompt = (
         "Kamu adalah editor senior video pendek viral Indonesia (TikTok, YouTube Shorts, IG/FB Reels). "
@@ -216,16 +237,17 @@ Judul Sumber: {video_title}
 Kreator: {creator_name}
 Target Jumlah Klip: 1 sampai {max_clips} klip terbaik yang tidak tumpang tindih. Jangan memaksa {max_clips} jika hanya 1 momen benar-benar kuat.
 
-Aturan Retention v2 (WAJIB):
-1. Durasi ideal 20-38 detik (maks 55 detik hanya jika tensi cerita terus naik tanpa jeda kosong).
-2. Mulai tepat di kalimat pemicu konflik/emosi/punchline — potong sapaan & intro kosong.
-3. "headline" (muncul 2.6s awal, huruf besar, maks 38 karakter) WAJIB ANTI-SPOILER (memicu penasaran/emosi, JANGAN bocorkan jawaban/ending).
-4. "title_hook" (<= 88 karakter) punchy untuk judul YT Shorts (anti-spoiler).
-5. "alt_title_hook" (<= 88 karakter) alternatif judul B anti-spoiler dengan angle berbeda untuk A/B testing.
-6. "pinned_comment": 1 kalimat komentar pertama pemicu debat/pilihan A vs B untuk di-pin.
-7. "caption" singkat relatable dan WAJIB diakhiri 1 pertanyaan pendek pemicu debat/komentar penonton. JANGAN tulis baris Sc: atau @handle (akan ditambahkan otomatis).
-8. "hashtags": 3-4 tag relevan huruf kecil termasuk "{brand_tag}". JANGAN masukkan #fyp, #shorts, #reels (total akhir maksimal 5 hashtag setelah tag platform ditambahkan).
-9. {"Opsional isi hook_start & hook_end (durasi 1.5-2.2 detik di DALAM rentang start..end) untuk cold-open teaser bila puncak reaksi ada di tengah/akhir; jika tidak perlu isi null." if use_cold_open else "Set hook_start: null dan hook_end: null."}
+Aturan Keutuhan Cerita (WAJIB):
+{story_rules}
+
+Aturan Retention & Copy (WAJIB):
+1. "headline" (muncul 2.6s awal, huruf besar, maks 38 karakter) WAJIB ANTI-SPOILER (memicu penasaran/emosi, JANGAN bocorkan jawaban/ending).
+2. "title_hook" (<= 88 karakter) punchy untuk judul YT Shorts (anti-spoiler).
+3. "alt_title_hook" (<= 88 karakter) alternatif judul B anti-spoiler dengan angle berbeda untuk A/B testing.
+4. "pinned_comment": 1 kalimat komentar pertama pemicu debat/pilihan A vs B untuk di-pin.
+5. "caption" singkat relatable dan WAJIB diakhiri 1 pertanyaan pendek pemicu debat/komentar penonton. JANGAN tulis baris Sc: atau @handle (akan ditambahkan otomatis).
+6. "hashtags": 3-4 tag relevan huruf kecil termasuk "{brand_tag}". JANGAN masukkan #fyp, #shorts, #reels (total akhir maksimal 5 hashtag setelah tag platform ditambahkan).
+7. {"Opsional isi hook_start & hook_end (durasi 1.5-2.2 detik di DALAM rentang start..end, wajib dari momen/topik yang sama) untuk cold-open teaser bila puncak reaksi ada di tengah/akhir; jika tidak perlu isi null." if use_cold_open else "Set hook_start: null dan hook_end: null."}
 
 Format output JSON array:
 [
@@ -329,6 +351,7 @@ def improve_clip(
 ) -> tuple[dict[str, Any], int, str]:
     brand_tag = "#nukilpodcast" if niche == "podcast" else "#nukilgaming"
     layout_default = "face" if niche == "podcast" else "split"
+    story_rules = _clip_story_rules(niche)
 
     system_prompt = (
         "Kamu adalah editor senior video pendek viral Indonesia (TikTok, YouTube Shorts, IG/FB Reels). "
@@ -345,7 +368,8 @@ Aturan WAJIB:
 1. Terapkan instruksi user secara presisi.
 2. "needs_rerender": set false HANYA jika yang berubah murni metadata teks (title_hook, caption, hashtags, schedule).
    Set true jika mengubah headline, start, end, hook_start, hook_end, layout, render_opts, atau word_edits.
-3. Jika user meminta momen berbeda / geser timing, PILIH timestamp absolut yang BENAR-BENAR ada di daftar segmen transkrip kandidat di bawah (JANGAN mengarang detik di luar transkrip). Durasi ideal 20-38 detik.
+3. Jika user meminta momen berbeda / geser timing, PILIH timestamp absolut yang BENAR-BENAR ada di daftar segmen transkrip kandidat di bawah (JANGAN mengarang detik di luar transkrip). Pastikan tetap memenuhi aturan keutuhan cerita berikut:
+{story_rules}
 4. "headline": huruf besar, <= 38 karakter, ANTI-SPOILER (memancing penasaran/konflik).
 5. "title_hook": <= 88 karakter, punchy.
 6. "caption": singkat relatable, akhiri dengan 1 pertanyaan pemicu debat/komentar. JANGAN tulis baris Sc: atau @handle.
@@ -529,6 +553,7 @@ def pick_clips_and_photo(
     """Select video clips AND evaluate whether this video suits a single/carousel photo post in 1 LLM call."""
     brand_tag = "#nukilpodcast" if niche == "podcast" else "#nukilgaming"
     layout_default = "face" if niche == "podcast" else "split"
+    story_rules = _clip_story_rules(niche)
 
     system_prompt = (
         "Kamu adalah editor senior konten short-form & editorial feed Indonesia "
@@ -542,14 +567,14 @@ Judul Sumber: {video_title}
 Kreator: {creator_name}
 Target Jumlah Klip Video: 1 sampai {max_clips} klip terbaik yang tidak tumpang tindih.
 
-ATURAN KLIP VIDEO (Retention v2):
-1. Durasi ideal 20-38 detik (maks 55 detik hanya jika tensi terus naik).
-2. "headline" (huruf besar, maks 38 karakter) ANTI-SPOILER.
-3. "title_hook" & "alt_title_hook" <= 88 karakter, anti-spoiler.
-4. "pinned_comment": 1 kalimat pemicu debat A vs B.
-5. "caption": singkat relatable diakhiri pertanyaan komentar. JANGAN tulis Sc: atau @handle.
-6. "hashtags": 3-4 tag relevan huruf kecil termasuk "{brand_tag}" (TANPA #fyp, #shorts, #reels).
-7. {"Opsional isi hook_start & hook_end (1.5-2.2 detik di dalam start..end); jika tidak perlu isi null." if use_cold_open else "Set hook_start: null dan hook_end: null."}
+ATURAN KLIP VIDEO (WAJIB):
+{story_rules}
+1. "headline" (huruf besar, maks 38 karakter) ANTI-SPOILER.
+2. "title_hook" & "alt_title_hook" <= 88 karakter, anti-spoiler.
+3. "pinned_comment": 1 kalimat pemicu debat A vs B.
+4. "caption": singkat relatable diakhiri pertanyaan komentar. JANGAN tulis Sc: atau @handle.
+5. "hashtags": 3-4 tag relevan huruf kecil termasuk "{brand_tag}" (TANPA #fyp, #shorts, #reels).
+6. {"Opsional isi hook_start & hook_end (1.5-2.2 detik di dalam start..end, wajib dari momen/topik yang sama); jika tidak perlu isi null." if use_cold_open else "Set hook_start: null dan hook_end: null."}
 
 ATURAN ANALISA KONTEN FOTO (JANGAN MEMAKSA!):
 - Nilai jujur apakah isi transkrip kuat dibaca sebagai foto 4:5 (FB/IG/TikTok Photo).
@@ -712,6 +737,7 @@ def pick_extra_clip(
     """Pick 1 NEW non-overlapping video clip from an existing job transcript."""
     brand_tag = "#nukilpodcast" if niche == "podcast" else "#nukilgaming"
     layout_default = "face" if niche == "podcast" else "split"
+    story_rules = _clip_story_rules(niche)
     existing_lines = [
         f"- {c.get('id')}: {c.get('start')}s - {c.get('end')}s ({c.get('title_hook') or c.get('headline') or ''})"
         for c in existing_clips
@@ -731,13 +757,15 @@ Kreator: {creator_name}
 Klip yang SUDAH ADA (WAJIB DIHINDARI agar tidak tumpang tindih):
 {existing_block}{extra}
 
-Aturan Retention v2:
-1. Durasi ideal 20-38 detik (maks 55 detik jika tensi terus naik).
-2. "start" dan "end" WAJIB di dalam rentang transkrip dan TIDAK overlap dengan klip existing di atas.
-3. "headline" (huruf besar, <= 38 karakter) & "title_hook"/"alt_title_hook" (<= 88 karakter) ANTI-SPOILER.
-4. "caption" singkat relatable diakhiri pertanyaan debat (TANPA Sc:/@handle).
-5. "hashtags": 3-4 tag base huruf kecil termasuk "{brand_tag}" (TANPA #fyp, #shorts, #reels).
-6. {"Opsional hook_start & hook_end (1.5-2.2s di dalam start..end); null bila tidak perlu." if use_cold_open else "Set hook_start: null dan hook_end: null."}
+Aturan Keutuhan Cerita (WAJIB):
+{story_rules}
+
+Aturan Retention & Copy (WAJIB):
+1. "start" dan "end" WAJIB di dalam rentang transkrip dan TIDAK overlap dengan klip existing di atas.
+2. "headline" (huruf besar, <= 38 karakter) & "title_hook"/"alt_title_hook" (<= 88 karakter) ANTI-SPOILER.
+3. "caption" singkat relatable diakhiri pertanyaan debat (TANPA Sc:/@handle).
+4. "hashtags": 3-4 tag base huruf kecil termasuk "{brand_tag}" (TANPA #fyp, #shorts, #reels).
+5. {"Opsional hook_start & hook_end (1.5-2.2s di dalam start..end, wajib dari momen/topik yang sama); null bila tidak perlu." if use_cold_open else "Set hook_start: null dan hook_end: null."}
 
 Format JSON object:
 {{

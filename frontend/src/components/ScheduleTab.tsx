@@ -2,15 +2,29 @@ import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   CalendarClock,
+  Check,
+  CheckCircle2,
+  Clock,
+  Download,
   ExternalLink,
+  ImageDown,
   Loader2,
   Pencil,
   RefreshCw,
-  Send,
   XCircle,
 } from "lucide-react";
 import { api } from "../api";
 import type { ContentItem, PlatformTarget } from "../types";
+
+const ALL_PLATFORMS: PlatformTarget[] = ["youtube", "facebook", "instagram", "tiktok"];
+
+function platformLabel(p: string): string {
+  if (p === "youtube") return "YT Shorts";
+  if (p === "facebook") return "FB Reels";
+  if (p === "instagram") return "IG Reels";
+  if (p === "tiktok") return "TikTok";
+  return p.toUpperCase();
+}
 
 function toDatetimeLocal(iso: string): string {
   const m = (iso || "").match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
@@ -24,15 +38,17 @@ function formatWib(iso: string): string {
   if (!iso) return "-";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return new Intl.DateTimeFormat("id-ID", {
-    timeZone: "Asia/Jakarta",
-    weekday: "short",
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(d) + " WIB";
+  return (
+    new Intl.DateTimeFormat("id-ID", {
+      timeZone: "Asia/Jakarta",
+      weekday: "short",
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(d) + " WIB"
+  );
 }
 
 function isOverdue(iso: string): boolean {
@@ -52,6 +68,14 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTime, setEditTime] = useState("");
   const [editPlatforms, setEditPlatforms] = useState<PlatformTarget[]>(["youtube", "facebook"]);
+
+  const [manualId, setManualId] = useState<string | null>(null);
+  const [manualPlatforms, setManualPlatforms] = useState<PlatformTarget[]>([]);
+  const [manualUrls, setManualUrls] = useState<Record<string, string>>({});
+  const [manualNote, setManualNote] = useState("");
+  const [manualCleanup, setManualCleanup] = useState(true);
+  const [manualBusy, setManualBusy] = useState(false);
+
   const [notice, setNotice] = useState("");
 
   const queueItems = useMemo(
@@ -73,9 +97,26 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
   const items = view === "queue" ? queueItems : historyItems;
 
   function openReschedule(item: ContentItem) {
+    setManualId(null);
     setEditingId(item.id);
     setEditTime(toDatetimeLocal(item.scheduled_at));
     setEditPlatforms(item.platforms?.length ? item.platforms : ["youtube", "facebook"]);
+    setNotice("");
+  }
+
+  function openManual(item: ContentItem) {
+    setEditingId(null);
+    setManualId(item.id);
+    const targets = item.platforms?.length ? item.platforms : (["youtube", "facebook"] as PlatformTarget[]);
+    const pending = targets.filter((p) => !item.publish_results?.[p]?.ok);
+    setManualPlatforms(pending.length > 0 ? pending : targets);
+    const urls: Record<string, string> = {};
+    for (const p of ALL_PLATFORMS) {
+      if (item.publish_results?.[p]?.url) urls[p] = item.publish_results[p].url || "";
+    }
+    setManualUrls(urls);
+    setManualNote("");
+    setManualCleanup(true);
     setNotice("");
   }
 
@@ -84,6 +125,12 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
       if (prev.includes(p)) return prev.length > 1 ? prev.filter((x) => x !== p) : prev;
       return [...prev, p];
     });
+  }
+
+  function toggleManualPlatform(p: PlatformTarget) {
+    setManualPlatforms((prev) =>
+      prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]
+    );
   }
 
   async function handleSaveReschedule(id: string) {
@@ -98,26 +145,33 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
     }
   }
 
-  async function handlePublishNow(item: ContentItem, force = false) {
+  async function handleMarkManual(item: ContentItem, partial: boolean) {
+    if (manualPlatforms.length === 0) {
+      setNotice("Pilih minimal 1 platform untuk ditandai.");
+      return;
+    }
+    setManualBusy(true);
     setNotice("");
     try {
-      await api.publishContentNow(item.id, item.platforms, force);
-      setNotice(`Publish ${item.title_hook || item.clip_id} dimulai sekarang.`);
+      const res = await api.markContentManualPublished(item.id, {
+        platforms: manualPlatforms,
+        urls: manualUrls,
+        note: manualNote,
+        cleanup_raw: partial ? false : manualCleanup,
+        partial,
+      });
+      if (res.partial) {
+        setNotice(`Progress tersimpan (${manualPlatforms.map((p) => p.toUpperCase()).join(", ")}). Sisa platform masih di antrean.`);
+      } else {
+        const freedNote = res.freed_mb > 0 ? ` · hemat ${res.freed_mb} MB` : "";
+        setNotice(`Selesai! Konten dipindahkan ke tab Published${freedNote}.`);
+        setManualId(null);
+      }
       onRefresh();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Gagal publish";
-      if (msg.startsWith("{")) {
-        try {
-          const obj = JSON.parse(msg);
-          if (obj?.code === "publish_guard" && Array.isArray(obj.reasons)) {
-            setNotice(`Guard: ${obj.reasons.join(" · ")} (buka di Content untuk Force / Slot Aman).`);
-            return;
-          }
-        } catch {
-          /* ignore */
-        }
-      }
-      setNotice(msg);
+      setNotice(err instanceof Error ? err.message : "Gagal menyimpan status manual");
+    } finally {
+      setManualBusy(false);
     }
   }
 
@@ -138,10 +192,10 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
         <div>
           <h2 className="flex items-center gap-2 text-lg font-extrabold text-[#F8FAFC]">
             <CalendarClock className="h-5 w-5 text-[#08E8F8]" />
-            Schedule Content (WIB)
+            Antrean Upload (AGY / Manual) — WIB
           </h2>
           <p className="mt-1 text-sm text-[#94A3B8]">
-            Daftar konten yang sudah dijadwalkan untuk tayang otomatis ke YouTube Shorts &amp; Facebook Reels.
+            Upload via API dinonaktifkan. Konten di sini siap di-upload via AGY Browser (Native Schedule) atau manual.
           </p>
         </div>
 
@@ -155,7 +209,7 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
                 : "border border-white/15 bg-[#182235] text-[#CBD5E1]"
             }`}
           >
-            Terjadwal ({queueItems.length})
+            Siap Upload ({queueItems.length})
           </button>
           <button
             type="button"
@@ -187,7 +241,7 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
       {items.length === 0 ? (
         <div className="rounded-3xl border border-dashed border-white/15 bg-[#182235]/50 p-10 text-center text-sm text-[#94A3B8]">
           {view === "queue"
-            ? "Belum ada konten terjadwal. Buka tab Content untuk menjadwalkan klip."
+            ? "Belum ada konten dalam antrean upload. Buka tab Content untuk menjadwalkan klip."
             : "Belum ada riwayat publish."}
         </div>
       ) : (
@@ -197,6 +251,9 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
             const isPublishing = item.status === "publishing";
             const iv = item.clip?.rev || 1;
             const isEditing = editingId === item.id;
+            const isManualOpen = manualId === item.id;
+            const isPhoto = item.media_type === "photo" || item.media_type === "carousel";
+            const targets = item.platforms?.length ? item.platforms : (["youtube", "facebook"] as PlatformTarget[]);
 
             return (
               <div
@@ -212,7 +269,7 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
                     />
                   ) : (
                     <div className="flex h-28 w-16 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-[#121926] text-[10px] font-bold text-[#64748B]">
-                      9:16
+                      {isPhoto ? "4:5" : "9:16"}
                     </div>
                   )}
 
@@ -229,7 +286,7 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
                       </span>
 
                       <span className="rounded-full border border-white/15 bg-[#121926] px-2.5 py-0.5 text-[10px] font-bold text-[#CBD5E1] uppercase">
-                        {item.status}
+                        {item.status === "scheduled" ? "Siap Upload" : item.status}
                       </span>
 
                       {item.media_type === "carousel" ? (
@@ -248,14 +305,22 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
                         </span>
                       )}
 
-                      {(item.platforms || []).map((p) => (
-                        <span
-                          key={p}
-                          className="rounded-full border border-white/10 bg-[#121926] px-2 py-0.5 text-[10px] font-bold text-[#94A3B8] uppercase"
-                        >
-                          {p === "youtube" ? "YT Shorts" : p === "facebook" ? "FB Reels" : p === "instagram" ? "IG Reels" : "TikTok"}
-                        </span>
-                      ))}
+                      {targets.map((p) => {
+                        const done = Boolean(item.publish_results?.[p]?.ok);
+                        return (
+                          <span
+                            key={p}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                              done
+                                ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-300"
+                                : "border-white/10 bg-[#121926] text-[#94A3B8]"
+                            }`}
+                          >
+                            {done ? <Check className="h-2.5 w-2.5" /> : <Clock className="h-2.5 w-2.5" />}
+                            {platformLabel(p)}
+                          </span>
+                        );
+                      })}
                     </div>
 
                     <h3 className="text-base font-extrabold text-[#F8FAFC]">
@@ -264,7 +329,7 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
 
                     <p className="text-xs text-[#94A3B8]">
                       {view === "queue"
-                        ? `Jadwal: ${formatWib(item.scheduled_at)}`
+                        ? `Target tayang: ${formatWib(item.scheduled_at)}`
                         : `Dipublish: ${formatWib(item.published_at || item.updated_at)}`}
                       {" · "}
                       {item.media_type === "carousel"
@@ -304,20 +369,46 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
 
                     {/* Action buttons */}
                     <div className="flex flex-wrap items-center gap-2 pt-1">
-                      {(item.status === "scheduled" || item.status === "failed") && (
+                      {item.status === "scheduled" && (
                         <button
                           type="button"
-                          onClick={() => handlePublishNow(item)}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF8A00] px-3.5 py-1.5 text-xs font-extrabold text-[#0B111E] hover:bg-[#FFA033]"
+                          onClick={() => (isManualOpen ? setManualId(null) : openManual(item))}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/20 px-3.5 py-1.5 text-xs font-extrabold text-emerald-200 ring-1 ring-emerald-400/40 hover:bg-emerald-500/30"
                         >
-                          <Send className="h-3.5 w-3.5" />
-                          {item.status === "failed" ? "Retry Publish" : "Publish Now"}
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Tandai Upload Manual
                         </button>
+                      )}
+
+                      {isPhoto ? (
+                        <a
+                          href={`/api/contents/${item.id}/download-zip`}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC] hover:border-[#08E8F8]"
+                        >
+                          <Download className="h-3.5 w-3.5" /> ZIP Foto
+                        </a>
+                      ) : (
+                        <>
+                          <a
+                            href={`/api/contents/${item.id}/files/${item.file}?download=1`}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC] hover:border-[#08E8F8]"
+                          >
+                            <Download className="h-3.5 w-3.5" /> MP4
+                          </a>
+                          {item.thumb && (
+                            <a
+                              href={`/api/contents/${item.id}/files/${item.thumb}?download=1`}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC] hover:border-[#FF8A00]"
+                            >
+                              <ImageDown className="h-3.5 w-3.5" /> Thumb
+                            </a>
+                          )}
+                        </>
                       )}
 
                       {isPublishing && (
                         <span className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500/20 px-3 py-1.5 text-xs font-bold text-indigo-300">
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Sedang publish...
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Memproses...
                         </span>
                       )}
 
@@ -350,6 +441,95 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
                       )}
                     </div>
 
+                    {/* Inline Manual Progress / Complete Form */}
+                    {isManualOpen && (
+                      <div className="mt-3 space-y-3 rounded-2xl border border-emerald-400/35 bg-[#121926] p-4 text-xs">
+                        <p className="font-bold text-emerald-300">
+                          Checklist Upload Manual / Native Schedule (AGY)
+                        </p>
+
+                        <div className="flex flex-wrap items-center gap-3 font-bold text-[#CBD5E1]">
+                          {ALL_PLATFORMS.filter((p) => !(isPhoto && p === "youtube")).map((p) => (
+                            <label key={p} className="flex cursor-pointer items-center gap-1.5">
+                              <input
+                                type="checkbox"
+                                checked={manualPlatforms.includes(p)}
+                                onChange={() => toggleManualPlatform(p)}
+                                className="h-3.5 w-3.5 accent-emerald-400"
+                              />
+                              {platformLabel(p)}
+                            </label>
+                          ))}
+                        </div>
+
+                        {manualPlatforms.length > 0 && (
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            {manualPlatforms.map((plat) => (
+                              <div key={plat}>
+                                <label className="text-[10px] font-bold text-[#94A3B8] uppercase">
+                                  URL {plat} (opsional)
+                                </label>
+                                <input
+                                  value={manualUrls[plat] || ""}
+                                  onChange={(e) =>
+                                    setManualUrls((prev) => ({ ...prev, [plat]: e.target.value }))
+                                  }
+                                  placeholder={`Tempel link ${plat}...`}
+                                  className="mt-1 w-full rounded-lg border border-white/15 bg-[#182235] px-2.5 py-1.5 text-xs text-[#F8FAFC] placeholder:text-[#64748B]"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-3">
+                          <input
+                            value={manualNote}
+                            onChange={(e) => setManualNote(e.target.value)}
+                            placeholder="Catatan opsional (mis. dijadwalkan native 19:00 WIB)..."
+                            className="min-w-[220px] flex-1 rounded-lg border border-white/15 bg-[#182235] px-2.5 py-1.5 text-xs text-[#F8FAFC] placeholder:text-[#64748B]"
+                          />
+                          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-[#CBD5E1]">
+                            <input
+                              type="checkbox"
+                              checked={manualCleanup}
+                              onChange={(e) => setManualCleanup(e.target.checked)}
+                              className="h-3.5 w-3.5 accent-emerald-400"
+                            />
+                            Bersihkan raw saat selesai
+                          </label>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={manualBusy || manualPlatforms.length === 0}
+                            onClick={() => handleMarkManual(item, true)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/40 bg-[#182235] px-3.5 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/15 disabled:opacity-50"
+                          >
+                            {manualBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                            Simpan Progress
+                          </button>
+                          <button
+                            type="button"
+                            disabled={manualBusy || manualPlatforms.length === 0}
+                            onClick={() => handleMarkManual(item, false)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 px-3.5 py-2 text-xs font-extrabold text-[#0B111E] hover:bg-emerald-300 disabled:opacity-50"
+                          >
+                            {manualBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                            Selesai Semua &rarr; Published
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setManualId(null)}
+                            className="rounded-xl border border-white/15 px-3 py-2 text-xs font-semibold text-[#94A3B8] hover:text-white"
+                          >
+                            Tutup
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Inline Reschedule Form */}
                     {isEditing && (
                       <div className="mt-3 flex flex-wrap items-end gap-3 rounded-2xl border border-sky-400/30 bg-[#121926] p-3.5">
@@ -363,16 +543,18 @@ export function ScheduleTab({ contents, onRefresh, onOpenContent }: Props) {
                           />
                         </div>
 
-                        <div className="flex items-center gap-3 pb-1 text-xs font-bold text-[#CBD5E1]">
-                          <label className="flex cursor-pointer items-center gap-1.5">
-                            <input
-                              type="checkbox"
-                              checked={editPlatforms.includes("youtube")}
-                              onChange={() => togglePlatform("youtube")}
-                              className="h-3.5 w-3.5 accent-[#FF8A00]"
-                            />
-                            YT Shorts
-                          </label>
+                        <div className="flex flex-wrap items-center gap-3 pb-1 text-xs font-bold text-[#CBD5E1]">
+                          {!isPhoto && (
+                            <label className="flex cursor-pointer items-center gap-1.5">
+                              <input
+                                type="checkbox"
+                                checked={editPlatforms.includes("youtube")}
+                                onChange={() => togglePlatform("youtube")}
+                                className="h-3.5 w-3.5 accent-[#FF8A00]"
+                              />
+                              YT Shorts
+                            </label>
+                          )}
                           <label className="flex cursor-pointer items-center gap-1.5">
                             <input
                               type="checkbox"

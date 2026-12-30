@@ -31,7 +31,7 @@ export function AutopilotTab({ onJobCreated }: Props) {
       days: s.days,
       hour: s.hour,
       minute: s.minute,
-      auto_upload: s.auto_upload,
+      auto_upload: false,
       max_clips: s.max_clips,
       planner: s.planner || "auto",
     });
@@ -57,7 +57,7 @@ export function AutopilotTab({ onJobCreated }: Props) {
           Jadwal Autopilot (WIB)
         </h2>
         <p className="mt-1 text-sm text-[#94A3B8]">
-          Saat aktif, VPS otomatis scan video 2 hari terakhir, memilih 1 video views tertinggi yang belum pernah diklip, lalu memasukkannya ke antrean render.
+          Saat aktif, VPS otomatis scan video 2 hari terakhir, memilih 1 video views tertinggi yang belum pernah diklip, lalu merender ke Review/Content. Upload via API dinonaktifkan (jadwalkan di tab Schedule untuk AGY Browser / manual).
         </p>
       </div>
 
@@ -154,16 +154,6 @@ export function AutopilotTab({ onJobCreated }: Props) {
                     <option value="auto">Auto LLM (Otomatis)</option>
                     <option value="agy">Tunggu AGY (Neon)</option>
                   </select>
-                </label>
-
-                <label className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={s.auto_upload}
-                    onChange={(e) => patchLocal(idx, { auto_upload: e.target.checked })}
-                    className="h-4 w-4 accent-[#FF8A00]"
-                  />
-                  Auto-upload YT &amp; FB
                 </label>
               </div>
 

@@ -308,7 +308,7 @@ export function DashboardTab({
         >
           <div className="flex items-center gap-2 text-[11px] font-bold text-[#94A3B8]">
             <CalendarClock className="h-3.5 w-3.5 text-[#08E8F8]" />
-            TERJADWAL
+            ANTREAN UPLOAD
           </div>
           <p className="mt-2 text-2xl font-black text-[#F8FAFC]">
             {stats.scheduled.length}
@@ -316,7 +316,7 @@ export function DashboardTab({
           <p className="mt-0.5 truncate text-[11px] text-[#94A3B8]">
             {stats.scheduled[0]
               ? `Terdekat: ${formatWibShort(stats.scheduled[0].scheduled_at)}`
-              : "Belum ada jadwal aktif"}
+              : "Siap AGY / Manual (API Off)"}
           </p>
         </button>
 
@@ -341,7 +341,7 @@ export function DashboardTab({
         {/* Upcoming Schedule */}
         <div className="rounded-3xl border border-white/10 bg-[#182235] p-5">
           <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-sm font-extrabold text-[#F8FAFC]">Jadwal Tayang Terdekat</h2>
+            <h2 className="text-sm font-extrabold text-[#F8FAFC]">Antrean Upload Terdekat (AGY / Manual)</h2>
             <button
               type="button"
               onClick={() => onNavigate("schedule")}

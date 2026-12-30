@@ -335,11 +335,18 @@ class PublishContentBody(BaseModel):
     force: bool = False
 
 
+API_UPLOAD_DISABLED_MSG = (
+    "Upload via API (YouTube/Facebook/Instagram) dinonaktifkan (menurunkan views). "
+    "Jadwalkan ke tab Schedule untuk upload via AGY Browser (Native Schedule) atau upload manual."
+)
+
+
 class MarkPublishedBody(BaseModel):
     platforms: list[str] = Field(min_length=1)
     urls: dict[str, str] = Field(default_factory=dict)
     note: str = ""
     cleanup_raw: bool = True
+    partial: bool = False
 
 
 class SubmitPlanBody(BaseModel):
@@ -464,7 +471,7 @@ def api_create_job(body: CreateJobBody):
         job_id=job_id,
         niche=body.niche,
         source_url=body.source_url.strip(),
-        auto_upload=body.auto_upload,
+        auto_upload=False,
         options={
             "max_clips": body.max_clips,
             "cold_open": body.cold_open,
@@ -717,43 +724,7 @@ def api_rerender_clip(job_id: str, clip_id: str, body: RerenderClipBody):
 
 @app.post("/api/jobs/{job_id}/upload/{platform}")
 def api_upload_job(job_id: str, platform: str):
-    if platform not in ("youtube", "facebook", "instagram"):
-        raise HTTPException(status_code=400, detail="Platform harus youtube, facebook, atau instagram.")
-    job = db.get_job(job_id)
-    if not job or not job.get("workdir"):
-        raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
-    if job["status"] in ("running", "uploading"):
-        raise HTTPException(status_code=409, detail="Job sedang sibuk.")
-
-    def _run():
-        def log_cb(msg: str, level: str = "info") -> None:
-            entry = db.append_log(job_id, msg, level)
-            broker.publish(job_id, "log", entry)
-
-        updated = db.update_job(job_id, status="uploading", step=f"upload_{platform}")
-        if updated:
-            broker.publish(job_id, "status", updated)
-        try:
-            pipeline.clear_cancel(job_id)
-            pipeline.upload_job_platform(job, platform, log_cb)
-            done = db.update_job(job_id, status="done", step="uploaded", error="")
-            if done:
-                broker.publish(job_id, "status", done)
-        except pipeline.JobCancelled:
-            log_cb(f"Upload {platform} dihentikan oleh pengguna.", "warn")
-            stopped = db.update_job(job_id, status="review", step="stopped", error="Upload dihentikan oleh pengguna.")
-            if stopped:
-                broker.publish(job_id, "status", stopped)
-        except Exception as exc:
-            log_cb(f"Upload {platform} gagal: {exc}", "error")
-            failed = db.update_job(job_id, status="review", step="upload_failed", error=str(exc))
-            if failed:
-                broker.publish(job_id, "status", failed)
-        finally:
-            pipeline.clear_cancel(job_id)
-
-    threading.Thread(target=_run, daemon=True).start()
-    return {"started": True, "platform": platform}
+    raise HTTPException(status_code=403, detail=API_UPLOAD_DISABLED_MSG)
 
 
 @app.post("/api/jobs/{job_id}/cleanup")
@@ -1268,39 +1239,7 @@ def api_unschedule_content(content_id: str):
 
 @app.post("/api/contents/{content_id}/publish")
 def api_publish_content_now(content_id: str, body: PublishContentBody = PublishContentBody()):
-    content = db.get_content(content_id)
-    if not content:
-        raise HTTPException(status_code=404, detail="Content tidak ditemukan.")
-    if content["status"] == "publishing":
-        raise HTTPException(status_code=409, detail="Content sedang dipublish.")
-    raw_platforms = body.platforms if body.platforms is not None else content.get("platforms")
-    target_platforms = [p for p in (raw_platforms or ["youtube", "facebook"]) if p in ("youtube", "facebook", "instagram", "tiktok")]
-    if not target_platforms:
-        raise HTTPException(status_code=400, detail="Pilih minimal 1 platform (youtube/facebook/instagram/tiktok).")
-
-    if not body.force:
-        guard = _check_publish_guards(content, target_platforms, dt.datetime.now(scheduler.WIB))
-        if guard["blocked"]:
-            raise HTTPException(
-                status_code=409,
-                detail=json.dumps(
-                    {
-                        "code": "publish_guard",
-                        "reasons": guard["reasons"],
-                        "suggested_slot": guard["suggested_slot"],
-                    }
-                ),
-            )
-
-    db.update_content(content_id, status="publishing", platforms=target_platforms, error="")
-    scheduler.sync_content_schedules()
-
-    threading.Thread(
-        target=scheduler.execute_content_publish,
-        args=(content_id, target_platforms),
-        daemon=True,
-    ).start()
-    return {"started": True, "content_id": content_id, "platforms": target_platforms}
+    raise HTTPException(status_code=403, detail=API_UPLOAD_DISABLED_MSG)
 
 
 @app.post("/api/contents/{content_id}/improve")
@@ -1526,6 +1465,74 @@ def api_generate_content_hooks(content_id: str):
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+def _format_platform_caption(
+    caption: str,
+    hashtags: list[str],
+    credit_line: str,
+    platform_tag: str,
+) -> str:
+    body = (caption or "").strip()
+    has_sc = "sc:" in body.lower()
+    drop = {"#fyp", "#shorts", "#reels", "#foryou", "#viral"}
+    tags: list[str] = []
+    seen: set[str] = set()
+    for raw in hashtags or []:
+        t = str(raw or "").strip()
+        if not t:
+            continue
+        if not t.startswith("#"):
+            t = f"#{t}"
+        low = t.lower()
+        if low in drop or low in seen:
+            continue
+        seen.add(low)
+        tags.append(t)
+    capped = tags[: (4 if platform_tag else 5)]
+    if platform_tag and not any(x.lower() == platform_tag.lower() for x in capped):
+        capped.append(platform_tag)
+    parts = [p for p in (body, (credit_line if (not has_sc and credit_line) else ""), " ".join(capped)) if p]
+    return "\n\n".join(parts)
+
+
+@app.get("/api/schedule/queue")
+def api_schedule_queue(
+    niche: Optional[str] = Query(None, pattern="^(podcast|gaming)$"),
+):
+    items = db.list_contents(status="scheduled", niche=niche, limit=500)
+    items.sort(key=lambda c: str(c.get("scheduled_at") or "9999"))
+    out: list[dict[str, Any]] = []
+    for c in items:
+        cid = str(c["id"])
+        credits = pipeline.build_platform_credits(c["niche"], c)
+        targets = [p for p in (c.get("platforms") or ["youtube", "facebook"]) if p in ("youtube", "facebook", "instagram", "tiktok")]
+        pr = c.get("publish_results") or {}
+        done_platforms = [p for p in targets if isinstance(pr.get(p), dict) and pr[p].get("ok")]
+        pending_platforms = [p for p in targets if p not in done_platforms]
+        clip_obj = c.get("clip") or {}
+        media_type = str(c.get("media_type") or clip_obj.get("media_type") or "video")
+        if media_type in ("photo", "carousel"):
+            raw_files = [str(fn) for fn in (clip_obj.get("files") or [c.get("file")]) if fn]
+            media_files = [f"/api/contents/{cid}/files/{fn}" for fn in raw_files]
+        else:
+            media_files = [f"/api/contents/{cid}/files/{c['file']}"] if c.get("file") else []
+        captions = {
+            "youtube": _format_platform_caption(c.get("caption") or "", c.get("hashtags") or [], credits.get("youtube") or "", "#shorts"),
+            "facebook": _format_platform_caption(c.get("caption") or "", c.get("hashtags") or [], credits.get("facebook") or credits.get("youtube") or "", "#reels"),
+            "instagram": _format_platform_caption(c.get("caption") or "", c.get("hashtags") or [], credits.get("instagram") or credits.get("youtube") or "", "#reels"),
+            "tiktok": _format_platform_caption(c.get("caption") or "", c.get("hashtags") or [], credits.get("tiktok") or credits.get("youtube") or "", "#fyp"),
+        }
+        out.append({
+            **c,
+            "platform_credits": credits,
+            "done_platforms": done_platforms,
+            "pending_platforms": pending_platforms,
+            "media_files": media_files,
+            "thumb_url": f"/api/contents/{cid}/files/{c['thumb']}" if c.get("thumb") else "",
+            "captions": captions,
+        })
+    return {"items": out, "count": len(out)}
+
+
 @app.post("/api/contents/{content_id}/mark-published")
 def api_mark_content_published(content_id: str, body: MarkPublishedBody):
     content = db.get_content(content_id)
@@ -1550,12 +1557,34 @@ def api_mark_content_published(content_id: str, body: MarkPublishedBody):
             "published_at": ts,
         }
 
+    scheduled_targets = [
+        p for p in (content.get("platforms") or target_platforms)
+        if p in ("youtube", "facebook", "instagram", "tiktok")
+    ]
+    all_done = (not body.partial) or all(
+        isinstance(existing_results.get(p), dict) and existing_results[p].get("ok")
+        for p in scheduled_targets
+    )
+
+    if not all_done:
+        updated = db.update_content(
+            content_id,
+            publish_results=existing_results,
+            error="",
+        )
+        if content.get("job_id") and db.get_job(content["job_id"]):
+            msg = f"[content:{content_id}] Progress upload manual ({', '.join(p.upper() for p in target_platforms)})"
+            entry = db.append_log(content["job_id"], msg, "info")
+            broker.publish(content["job_id"], "log", entry)
+        return {"ok": True, "partial": True, "content": updated, "freed_mb": 0.0, "job_pruned": False}
+
+    merged_platforms = list(dict.fromkeys([*scheduled_targets, *target_platforms]))
     updated = db.update_content(
         content_id,
         status="published",
         published_at=ts,
         scheduled_at="",
-        platforms=target_platforms,
+        platforms=merged_platforms,
         publish_results=existing_results,
         error="",
     )
@@ -1571,7 +1600,7 @@ def api_mark_content_published(content_id: str, body: MarkPublishedBody):
         entry = db.append_log(content["job_id"], msg, "info")
         broker.publish(content["job_id"], "log", entry)
     job_pruned = pipeline.maybe_prune_published_job(str(updated.get("job_id") or "")) if updated else False
-    return {"ok": True, "content": updated, "freed_mb": freed_mb, "job_pruned": job_pruned}
+    return {"ok": True, "partial": False, "content": updated, "freed_mb": freed_mb, "job_pruned": job_pruned}
 
 
 @app.get("/api/contents/{content_id}/files/{filename}")
@@ -1605,7 +1634,7 @@ def api_update_schedule(niche: str, body: UpdateScheduleBody):
         days=body.days,
         hour=body.hour,
         minute=body.minute,
-        auto_upload=body.auto_upload,
+        auto_upload=False,
         max_clips=body.max_clips,
         planner=body.planner,
     )
@@ -1882,7 +1911,7 @@ def api_submit_job_plan(job_id: str, body: SubmitPlanBody):
             "reason": str(body.photo_analysis.get("reason") or ""),
         }
     if body.auto_upload is not None:
-        updates["auto_upload"] = bool(body.auto_upload)
+        updates["auto_upload"] = False
     updated = db.update_job(job_id, **updates)
     db.append_log(
         job_id,

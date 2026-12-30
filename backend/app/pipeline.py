@@ -421,48 +421,7 @@ def regenerate_captions(niche: str, out_dir: Path, log_cb: LogFn | None = None) 
 
 
 def upload_job_platform(job: dict[str, Any], platform: str, log_cb: LogFn) -> None:
-    if platform not in ("youtube", "facebook", "instagram"):
-        raise ValueError(f"Platform tidak didukung: {platform}")
-    out_dir = Path(job["workdir"]) / "out"
-    meta_path = out_dir / "meta.json"
-    if not meta_path.exists():
-        raise FileNotFoundError("out/meta.json tidak ditemukan.")
-    if platform == "instagram":
-        items = json.loads(meta_path.read_text(encoding="utf-8"))
-        if not items:
-            raise RuntimeError("Tidak ada klip di out/meta.json.")
-        log_cb(f"Mulai upload batch {len(items)} klip ke INSTAGRAM REELS...", "info")
-        for clip in items:
-            if is_cancelled(job.get("id")):
-                raise JobCancelled("Job dihentikan oleh pengguna.")
-            mp4 = out_dir / str(clip.get("file") or f"{clip.get('id', 'clip01')}.mp4")
-            content_like = {
-                "title_hook": clip.get("title_hook") or clip.get("headline") or "",
-                "headline": clip.get("headline") or "",
-                "caption": clip.get("caption") or "",
-                "hashtags": clip.get("hashtags") or [],
-                "creator_slug": clip.get("creator_slug") or job.get("creator_slug") or "",
-                "creator_name": clip.get("creator_name") or "",
-            }
-            _, description, _ = _build_platform_caption(job["niche"], content_like, "instagram")
-            res = instagram.publish_reel(
-                niche=job["niche"],
-                video_path=mp4,
-                caption=description,
-                log_cb=log_cb,
-            )
-            log_cb(f"SUKSES IG Reels {clip.get('id')}: {res.get('url') or res.get('id')}", "info")
-        log_cb("Upload ke INSTAGRAM REELS selesai.", "info")
-        return
-    scripts_dir = settings.niche_scripts_dir(job["niche"])
-    script = scripts_dir / ("youtube_upload.mjs" if platform == "youtube" else "facebook_upload.mjs")
-    if not script.exists():
-        raise FileNotFoundError(f"Script upload tidak ditemukan: {script}")
-    log_cb(f"Mulai upload batch ke {platform.upper()}...", "info")
-    code = _stream_cmd(["node", str(script), "batch", str(out_dir)], log_cb, job_id=job.get("id"))
-    if code != 0:
-        raise RuntimeError(f"Upload {platform} gagal (exit {code})")
-    log_cb(f"Upload ke {platform.upper()} selesai.", "info")
+    raise RuntimeError("Upload via API dinonaktifkan. Gunakan alur upload manual / AGY Browser.")
 
 
 def cleanup_job_raw(job: dict[str, Any]) -> int:
@@ -572,7 +531,7 @@ def run_job_pipeline(job: dict[str, Any], log_cb: LogFn, progress_cb: ProgressFn
     opts = job.get("options") or {}
     max_clips = max(1, min(int(opts.get("max_clips") or 2), 3))
     use_cold_open = bool(opts.get("cold_open", True))
-    auto_upload = bool(job.get("auto_upload"))
+    auto_upload = False
     scripts_dir = settings.niche_scripts_dir(niche)
     video_py = settings.video_python
 
@@ -631,6 +590,8 @@ def run_job_pipeline(job: dict[str, Any], log_cb: LogFn, progress_cb: ProgressFn
             transcript_path = cand_json
         else:
             cand_cmd = [video_py, str(scripts_dir / "find_candidates.py"), "--url", url, "--workdir", str(workdir), "--top", "6"]
+            if niche == "podcast":
+                cand_cmd += ["--window", "120"]
             if settings.cookies_path.exists():
                 cand_cmd += ["--cookies", str(settings.cookies_path)]
                 log_cb("Menggunakan cookies.txt untuk find_candidates.", "info")
@@ -1899,7 +1860,8 @@ def publish_single_content(
     platforms: list[str],
     log_cb: LogFn,
 ) -> dict[str, Any]:
-    """Publish 1 saved/scheduled content item sequentially to selected platforms."""
+    """Publish via API dinonaktifkan — gunakan AGY Browser / upload manual."""
+    raise RuntimeError("Upload via API dinonaktifkan. Gunakan alur upload manual / AGY Browser.")
     niche = str(content["niche"])
     workdir = Path(content["workdir"])
     out_dir = workdir / "out"
