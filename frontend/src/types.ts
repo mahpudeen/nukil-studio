@@ -90,7 +90,9 @@ export interface ContentItem {
   creator_slug: string;
   creator_name: string;
   platforms: PlatformTarget[];
+  blocked_platforms?: PlatformTarget[];
   scheduled_at: string;
+  schedule_note?: string;
   published_at: string;
   publish_results: Record<string, PublishPlatformResult>;
   clip: ClipMeta;
@@ -208,6 +210,9 @@ export interface ScheduleConfig {
   auto_upload: boolean;
   max_clips: number;
   planner?: "auto" | "agy";
+  videos_per_run?: number;
+  friday_videos_per_run?: number;
+  auto_cleanup_raw?: boolean;
   last_run_at: string;
 }
 
@@ -227,6 +232,7 @@ export interface CreatorItem {
   tags: string[];
   default_layout: string;
   tabs: string[];
+  blocked_platforms?: PlatformTarget[];
   active: boolean;
 }
 
@@ -326,6 +332,8 @@ export interface TikTokPublishStatusData {
 
 export type AnalyticsPlatformKey = "youtube" | "facebook" | "instagram" | "tiktok";
 
+export type AnalyticsMediaFormat = "video" | "photo" | "carousel";
+
 export interface AnalyticsVideoItem {
   id: string;
   platform: AnalyticsPlatformKey;
@@ -335,40 +343,118 @@ export interface AnalyticsVideoItem {
   thumbnail_url: string;
   url: string;
   views: number | null;
+  reach?: number | null;
+  shares?: number | null;
+  saved?: number | null;
   likes: number;
   comments: number;
   engagement_rate: number | null;
+  media_format?: AnalyticsMediaFormat;
+  creator?: string;
+  content_id?: string;
   caption: string;
-  publish_method?: "api" | "manual" | null;
-  publish_method_source?: "auto" | "override" | null;
 }
 
-export interface MethodBucket {
+export interface AnalyticsClipMatrixPlatformCell {
+  id: string;
+  views: number | null;
+  likes: number;
+  comments: number;
+  shares?: number | null;
+  saved?: number | null;
+  reach?: number | null;
+  engagement_rate: number | null;
+  url: string;
+  published_at: string;
+}
+
+export interface AnalyticsClipMatrixItem {
+  clip_key: string;
+  title: string;
+  thumbnail_url: string;
+  creator: string;
+  content_id: string;
+  published_at: string;
+  duration_sec: number | null;
+  media_format: AnalyticsMediaFormat;
+  total_views: number;
+  total_likes: number;
+  total_comments: number;
+  total_shares: number;
+  total_saved: number;
+  platform_count: number;
+  best_platform: AnalyticsPlatformKey | "";
+  platforms: Partial<Record<AnalyticsPlatformKey, AnalyticsClipMatrixPlatformCell>>;
+}
+
+export interface AnalyticsCreatorLeaderboardItem {
+  creator: string;
+  video_count: number;
+  clip_count: number;
+  total_views: number;
+  avg_views: number;
+  total_likes: number;
+  total_comments: number;
+  total_shares: number;
+  total_saved: number;
+  avg_engagement_rate: number;
+  best_platform: AnalyticsPlatformKey | "";
+  by_platform: Partial<
+    Record<AnalyticsPlatformKey, { count: number; total_views: number; avg_views: number }>
+  >;
+}
+
+export interface AnalyticsTimeBucketStat {
   count: number;
   views_count: number;
   total_views: number;
   avg_views: number;
+}
+
+export interface AnalyticsTimeSlotItem extends AnalyticsTimeBucketStat {
+  key: string;
+  label: string;
+  by_platform: Record<AnalyticsPlatformKey, AnalyticsTimeBucketStat>;
+}
+
+export interface AnalyticsDayItem extends AnalyticsTimeBucketStat {
+  day_index: number;
+  label: string;
+  by_platform: Record<AnalyticsPlatformKey, AnalyticsTimeBucketStat>;
+}
+
+export interface AnalyticsTimePerformance {
+  slots: AnalyticsTimeSlotItem[];
+  days: AnalyticsDayItem[];
+  best_slot: string;
+  best_day: string;
+}
+
+export interface AnalyticsDurationBucket {
+  key: string;
+  label: string;
+  count: number;
+  avg_views: number;
   median_views: number;
-  total_likes: number;
+  avg_engagement_rate: number;
+  by_platform: Record<AnalyticsPlatformKey, { count: number; avg_views: number }>;
+}
+
+export interface AnalyticsFormatStat {
+  format: AnalyticsMediaFormat;
+  label: string;
+  count: number;
+  avg_views: number;
   avg_likes: number;
-  total_comments: number;
-  avg_comments: number;
+  avg_shares: number;
+  avg_saved: number;
   avg_engagement_rate: number;
 }
 
-export interface AnalyticsMethodComparison {
-  api: MethodBucket;
-  manual: MethodBucket;
-  untagged: MethodBucket;
-  by_platform: Partial<
-    Record<
-      AnalyticsPlatformKey,
-      {
-        api: MethodBucket;
-        manual: MethodBucket;
-      }
-    >
-  >;
+export interface AnalyticsDurationFormatStats {
+  by_duration: AnalyticsDurationBucket[];
+  by_format: AnalyticsFormatStat[];
+  best_duration: string;
 }
 
 export interface DashboardSummary {
@@ -434,6 +520,7 @@ export interface AnalyticsAiInsight {
 }
 
 export interface AnalyticsInsightRecord {
+  id?: number;
   niche: Niche;
   insight: AnalyticsAiInsight;
   model: string;
@@ -442,8 +529,8 @@ export interface AnalyticsInsightRecord {
 }
 
 export interface AnalyticsRepurposeItem {
-  source_platform: "youtube" | "facebook" | "instagram";
-  missing_platforms: ("youtube" | "facebook" | "instagram")[];
+  source_platform: AnalyticsPlatformKey;
+  missing_platforms: AnalyticsPlatformKey[];
   title: string;
   views: number;
   likes: number;
@@ -461,12 +548,18 @@ export interface AnalyticsResponse {
     total_views: number;
     total_likes: number;
     total_comments: number;
+    total_shares?: number;
+    total_saved?: number;
     total_videos_fetched: number;
   };
   platforms: Record<AnalyticsPlatformKey, AnalyticsPlatformSummary>;
   videos: AnalyticsVideoItem[];
   snapshots: AnalyticsSnapshotRow[];
-  method_comparison?: AnalyticsMethodComparison;
+  clip_matrix?: AnalyticsClipMatrixItem[];
+  creator_leaderboard?: AnalyticsCreatorLeaderboardItem[];
+  time_performance?: AnalyticsTimePerformance;
+  duration_format_stats?: AnalyticsDurationFormatStats;
   repurpose_opportunities?: AnalyticsRepurposeItem[];
   last_insight: AnalyticsInsightRecord | null;
+  insight_history?: AnalyticsInsightRecord[];
 }

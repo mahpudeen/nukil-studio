@@ -306,14 +306,14 @@ export function SettingsTab({ health, onRefresh, oauthNotice, oauthError }: Prop
 
         {social?.tiktok_redirect_uri && (
           <p className="text-[11px] text-[#94A3B8]">
-            Redirect URI OAuth TikTok: <code className="text-[#CBD5E1]">{social.tiktok_redirect_uri}</code>
+            Redirect URI OAuth TikTok: <code className="break-all text-[#CBD5E1]">{social.tiktok_redirect_uri}</code>
           </p>
         )}
       </div>
 
       <div className="grid gap-5 md:grid-cols-2">
         {/* System Health */}
-        <div className="space-y-4 rounded-3xl border border-white/10 bg-[#182235] p-6">
+        <div className="space-y-4 rounded-3xl border border-white/10 bg-[#182235] p-4 sm:p-6">
           <h2 className="flex items-center gap-2 text-base font-extrabold text-[#F8FAFC]">
             <HardDrive className="h-4 w-4 text-[#08E8F8]" /> Status Server VPS
           </h2>
@@ -360,7 +360,7 @@ export function SettingsTab({ health, onRefresh, oauthNotice, oauthError }: Prop
         </div>
 
         {/* LLM Providers (NBytes + KoboiLLM Backup) */}
-        <div className="space-y-4 rounded-3xl border border-white/10 bg-[#182235] p-6">
+        <div className="space-y-4 rounded-3xl border border-white/10 bg-[#182235] p-4 sm:p-6">
           <h2 className="flex items-center gap-2 text-base font-extrabold text-[#F8FAFC]">
             <Cpu className="h-4 w-4 text-[#FF8A00]" /> LLM Providers (NBytes + KoboiLLM Backup)
           </h2>

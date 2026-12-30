@@ -16,34 +16,117 @@ WIB = ZoneInfo("Asia/Jakarta")
 _scheduler = BackgroundScheduler(timezone="Asia/Jakarta")
 
 
-def run_autopilot_niche(niche: str) -> dict[str, Any]:
+def run_autopilot_niche(niche: str, count_override: int | None = None) -> dict[str, Any]:
     schedules = {s["niche"]: s for s in db.list_schedules()}
-    sched = schedules.get(niche) or {"auto_upload": False, "max_clips": 2}
+    sched = schedules.get(niche) or {
+        "auto_upload": False,
+        "max_clips": 2,
+        "videos_per_run": 3,
+        "friday_videos_per_run": 6,
+        "auto_cleanup_raw": True,
+        "planner": "auto",
+    }
     db.touch_schedule_run(niche)
 
-    items = pipeline.scan_creators(niche=niche, days=2, limit=25)
-    candidate = next((it for it in items if not it.get("already_processed")), None)
-    if not candidate:
-        return {"enqueued": False, "reason": "Tidak ada video baru yang belum diproses (2 hari terakhir)."}
+    if count_override is not None and int(count_override) >= 1:
+        target_count = min(10, int(count_override))
+    elif dt.datetime.now(WIB).weekday() == 4 and int(sched.get("friday_videos_per_run") or 0) > 0:
+        target_count = min(12, int(sched["friday_videos_per_run"]))
+    else:
+        target_count = max(1, min(10, int(sched.get("videos_per_run") or 3)))
 
-    job_id = uuid.uuid4().hex[:10]
-    job = db.create_job(
-        job_id=job_id,
-        niche=niche,
-        source_url=candidate["url"],
-        auto_upload=False,
-        options={
-            "max_clips": int(sched.get("max_clips") or 2),
-            "cold_open": True,
-            "trigger": "autopilot",
-            "planner": str(sched.get("planner") or "auto"),
-        },
-        video_title=candidate.get("title", ""),
-        creator_slug=candidate.get("creator_slug", ""),
-    )
-    db.append_log(job_id, f"Autopilot memilih: {candidate.get('title')} ({candidate.get('url')})")
+    items = pipeline.scan_creators(niche=niche, days=2, limit=40)
+
+    active_urls: set[str] = set()
+    active_vids: set[str] = set()
+    for j in db.list_jobs(limit=100):
+        if str(j.get("status") or "") in ("queued", "running", "awaiting_plan"):
+            surl = str(j.get("source_url") or "").strip()
+            if surl:
+                active_urls.add(surl)
+                vid = pipeline.extract_video_id(surl)
+                if vid:
+                    active_vids.add(vid)
+
+    fresh: list[dict[str, Any]] = []
+    for it in items:
+        if it.get("already_processed"):
+            continue
+        url = str(it.get("url") or "").strip()
+        vid = str(it.get("video_id") or pipeline.extract_video_id(url) or "")
+        if url in active_urls or (vid and vid in active_vids):
+            continue
+        fresh.append(it)
+
+    if not fresh:
+        return {
+            "enqueued": False,
+            "count": 0,
+            "jobs": [],
+            "reason": "Tidak ada video baru yang belum diproses (2 hari terakhir).",
+        }
+
+    # Diversitas kreator: pass 1 max 1 video per kreator, pass 2 isi sisa kuota
+    picked: list[dict[str, Any]] = []
+    picked_urls: set[str] = set()
+    seen_creators: set[str] = set()
+    for it in fresh:
+        if len(picked) >= target_count:
+            break
+        cslug = str(it.get("creator_slug") or it.get("creator") or it.get("slug") or "").strip().lower()
+        if cslug and cslug in seen_creators:
+            continue
+        if cslug:
+            seen_creators.add(cslug)
+        picked.append(it)
+        picked_urls.add(str(it.get("url") or ""))
+
+    if len(picked) < target_count:
+        for it in fresh:
+            if len(picked) >= target_count:
+                break
+            u = str(it.get("url") or "")
+            if u in picked_urls:
+                continue
+            picked.append(it)
+            picked_urls.add(u)
+
+    created_jobs: list[dict[str, Any]] = []
+    is_friday = dt.datetime.now(WIB).weekday() == 4
+    day_tag = "Jumat/Weekend" if (is_friday and count_override is None) else "Malam"
+    for candidate in picked:
+        job_id = uuid.uuid4().hex[:10]
+        cslug = str(candidate.get("creator_slug") or candidate.get("slug") or "")
+        job = db.create_job(
+            job_id=job_id,
+            niche=niche,
+            source_url=candidate["url"],
+            auto_upload=False,
+            options={
+                "max_clips": int(sched.get("max_clips") or 2),
+                "cold_open": True,
+                "trigger": "autopilot",
+                "planner": str(sched.get("planner") or "auto"),
+                "auto_save_content": True,
+                "auto_cleanup_raw": bool(sched.get("auto_cleanup_raw", True)),
+            },
+            video_title=candidate.get("title", ""),
+            creator_slug=cslug,
+        )
+        db.append_log(
+            job_id,
+            f"Autopilot ({day_tag}) memilih: {candidate.get('title')} ({candidate.get('url')})",
+        )
+        created_jobs.append(job)
+
     worker.notify()
-    return {"enqueued": True, "job": job, "video": candidate}
+    return {
+        "enqueued": True,
+        "count": len(created_jobs),
+        "job": created_jobs[0],
+        "jobs": created_jobs,
+        "videos": picked,
+    }
 
 
 def _safe_run(niche: str) -> None:

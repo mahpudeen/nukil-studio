@@ -12,6 +12,7 @@ from typing import Any
 from .config import settings
 
 _lock = threading.RLock()
+_VALID_PLATFORMS = ("youtube", "facebook", "instagram", "tiktok")
 
 
 def slugify(text: str) -> str:
@@ -71,6 +72,17 @@ def _normalize_entry(niche: str, raw: dict[str, Any]) -> dict[str, Any]:
     if default_layout not in ("face", "split", "blur", "center"):
         default_layout = "face" if niche == "podcast" else "split"
 
+    raw_blocked = raw.get("blocked_platforms") or []
+    if isinstance(raw_blocked, str):
+        raw_blocked = [p.strip() for p in raw_blocked.split(",")]
+    blocked_platforms: list[str] = []
+    seen_bp: set[str] = set()
+    for p in raw_blocked:
+        clean_p = str(p).strip().lower()
+        if clean_p in _VALID_PLATFORMS and clean_p not in seen_bp:
+            seen_bp.add(clean_p)
+            blocked_platforms.append(clean_p)
+
     return {
         "name": name,
         "slug": slug,
@@ -80,6 +92,7 @@ def _normalize_entry(niche: str, raw: dict[str, Any]) -> dict[str, Any]:
         "tags": tags,
         "default_layout": default_layout,
         "tabs": tabs,
+        "blocked_platforms": blocked_platforms,
         "active": bool(raw.get("active", True)),
     }
 
@@ -117,6 +130,55 @@ def list_creators(niche: str) -> list[dict[str, Any]]:
             out.append(_normalize_entry(niche, raw))
         except ValueError:
             continue
+    return out
+
+
+def get_blocked_platforms(niche: str, creator_slug: str = "", creator_name: str = "") -> list[str]:
+    slug_q = str(creator_slug or "").strip().lower()
+    name_q = str(creator_name or "").strip().lower()
+    if not slug_q and not name_q:
+        return []
+    try:
+        items = list_creators(niche)
+    except Exception:
+        return []
+    for it in items:
+        it_slug = str(it.get("slug") or "").strip().lower()
+        it_name = str(it.get("name") or "").strip().lower()
+        it_handle = str(it.get("handle") or "").strip().lower()
+        socials = it.get("socials") or {}
+        social_vals = {
+            str(v).strip().lower()
+            for v in (socials.values() if isinstance(socials, dict) else [])
+            if v
+        }
+        social_vals_bare = {v.lstrip("@") for v in social_vals}
+        if slug_q and slug_q == it_slug:
+            return list(it.get("blocked_platforms") or [])
+        if name_q and (
+            name_q == it_name
+            or name_q == it_slug
+            or name_q == it_handle
+            or name_q == it_handle.lstrip("@")
+            or name_q in social_vals
+            or name_q in social_vals_bare
+        ):
+            return list(it.get("blocked_platforms") or [])
+    return []
+
+
+def list_blocked_map(niche: str) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    try:
+        items = list_creators(niche)
+    except Exception:
+        return out
+    for it in items:
+        bp = list(it.get("blocked_platforms") or [])
+        if not bp:
+            continue
+        out[str(it.get("slug") or "").lower()] = bp
+        out[str(it.get("name") or "").lower()] = bp
     return out
 
 

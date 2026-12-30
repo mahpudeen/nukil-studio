@@ -194,7 +194,7 @@ export function GenerateTab({ onJobCreated, onOpenJobs }: Props) {
       {/* Direct YouTube URL Form */}
       <form
         onSubmit={handleSubmit}
-        className="rounded-3xl border border-white/10 bg-[#182235] p-5 sm:p-6"
+        className="rounded-3xl border border-white/10 bg-[#182235] p-4 sm:p-6"
       >
         <div className="flex items-center gap-2 text-sm font-bold text-[#F8FAFC]">
           <Sparkles className="h-4 w-4" style={{ color: accent }} />
@@ -369,16 +369,16 @@ export function GenerateTab({ onJobCreated, onOpenJobs }: Props) {
                       </span>
                     )}
                   </div>
-                  <p className="mt-1 truncate text-sm font-semibold text-[#E2E8F0]">{it.title}</p>
+                  <p className="mt-1 line-clamp-2 text-sm font-semibold text-[#E2E8F0] sm:truncate">{it.title}</p>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto">
                   <button
                     type="button"
                     onClick={() => handlePickScan(it, "agy")}
                     disabled={submitting}
                     title="Transcribe di VPS, lalu kurasi momen via AGY (Neon)"
-                    className="rounded-xl px-4 py-2 text-xs font-extrabold text-[#0B111E] transition disabled:opacity-60"
+                    className="flex-1 rounded-xl px-4 py-2 text-xs font-extrabold text-[#0B111E] transition disabled:opacity-60 sm:flex-none"
                     style={{ backgroundColor: accent }}
                   >
                     {isRowBusy ? "Proses..." : "Klip AGY"}
@@ -388,7 +388,7 @@ export function GenerateTab({ onJobCreated, onOpenJobs }: Props) {
                     onClick={() => handlePickScan(it, "auto")}
                     disabled={submitting}
                     title="Full otomatis pakai Auto LLM (NBytes / KoboiLLM)"
-                    className="rounded-xl border border-white/20 bg-[#182235] px-4 py-2 text-xs font-bold text-[#F8FAFC] transition hover:border-white/40 disabled:opacity-60"
+                    className="flex-1 rounded-xl border border-white/20 bg-[#182235] px-4 py-2 text-xs font-bold text-[#F8FAFC] transition hover:border-white/40 disabled:opacity-60 sm:flex-none"
                   >
                     Klip Auto
                   </button>

@@ -149,6 +149,16 @@ class PipelineWorker:
                         f"{saved_cnt} klip video & {photo_saved_cnt} konten foto otomatis disimpan ke tab Content.",
                         "info",
                     )
+                    if bool((updated.get("options") or {}).get("auto_cleanup_raw")):
+                        try:
+                            freed_bytes = pipeline.cleanup_job_raw(updated)
+                            if freed_bytes > 0:
+                                log_cb(
+                                    f"Autopilot auto-cleanup raw selesai (hemat {round(freed_bytes / (1024 * 1024), 1)} MB; MP4 & thumb tetap tersimpan).",
+                                    "info",
+                                )
+                        except Exception as clean_exc:
+                            log_cb(f"Warn auto-cleanup raw gagal: {clean_exc}", "warn")
             if updated:
                 self.broker.publish(job_id, "status", updated)
                 if res_status == "awaiting_plan":

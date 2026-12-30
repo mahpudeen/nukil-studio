@@ -276,6 +276,13 @@ class UpdateScheduleBody(BaseModel):
     auto_upload: bool = False
     max_clips: int = Field(default=2, ge=1, le=3)
     planner: str = Field(default="auto", pattern="^(auto|agy)$")
+    videos_per_run: int = Field(default=3, ge=1, le=10)
+    friday_videos_per_run: int = Field(default=6, ge=0, le=12)
+    auto_cleanup_raw: bool = True
+
+
+class RunAutopilotBody(BaseModel):
+    count: Optional[int] = Field(default=None, ge=1, le=10)
 
 
 class ExtractCookiesBody(BaseModel):
@@ -298,6 +305,7 @@ class CreatorBody(BaseModel):
     tags: list[str] = []
     default_layout: str = "face"
     tabs: list[str] = ["videos"]
+    blocked_platforms: list[str] = []
     active: bool = True
 
 
@@ -328,6 +336,18 @@ class ScheduleContentBody(BaseModel):
     scheduled_at: str = Field(min_length=10)
     platforms: list[str] = Field(default_factory=lambda: ["youtube", "facebook"])
     force: bool = False
+    schedule_note: Optional[str] = None
+
+
+class SwapScheduleBody(BaseModel):
+    replacement_id: str = Field(min_length=1)
+    schedule_note: Optional[str] = None
+
+
+class CleanupStaleBody(BaseModel):
+    older_than_days: int = Field(default=7, ge=1, le=90)
+    niche: str = Field(default="", pattern="^(podcast|gaming|)$")
+    dry_run: bool = False
 
 
 class PublishContentBody(BaseModel):
@@ -362,13 +382,6 @@ class SaveInsightBody(BaseModel):
     insight: dict[str, Any]
     model: str = "AGY (Neon)"
     tokens_used: int = 0
-
-
-class SetVideoMethodBody(BaseModel):
-    niche: str = Field(pattern="^(podcast|gaming)$")
-    platform: str = Field(pattern="^(youtube|facebook|instagram|tiktok)$")
-    video_id: str = Field(min_length=1)
-    method: str = Field(default="", pattern="^(api|manual|)$")
 
 
 class TikTokPublishBody(BaseModel):
@@ -963,6 +976,7 @@ def api_list_contents(
     items = db.list_contents(status=status, niche=niche, limit=limit)
     for it in items:
         it["platform_credits"] = pipeline.build_platform_credits(it["niche"], it)
+        it["blocked_platforms"] = _content_blocked_platforms(it)
     return {"items": items}
 
 
@@ -1015,6 +1029,7 @@ def api_get_content(content_id: str):
     return {
         **content,
         "platform_credits": pipeline.build_platform_credits(content["niche"], content),
+        "blocked_platforms": _content_blocked_platforms(content),
         "logs": logs,
         "job_status": parent_job["status"] if parent_job else "",
     }
@@ -1088,13 +1103,21 @@ def _next_safe_slot_wib(
     base = after_dt.astimezone(scheduler.WIB)
     for d in range(14):
         day = (base + dt.timedelta(days=d)).date()
-        for hh, mm in ((12, 0), (19, 0)):
+        for hh, mm in ((7, 30), (12, 0), (19, 30)):
             cand = dt.datetime(day.year, day.month, day.day, hh, mm, tzinfo=scheduler.WIB)
             if cand <= base + dt.timedelta(minutes=5):
                 continue
-            if all(abs((cand - bt).total_seconds()) >= 6 * 3600 for bt in busy):
+            if all(abs((cand - bt).total_seconds()) >= 3 * 3600 for bt in busy):
                 return cand.strftime("%Y-%m-%dT%H:%M")
-    return (base + dt.timedelta(hours=7)).strftime("%Y-%m-%dT%H:%M")
+    return (base + dt.timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M")
+
+
+def _content_blocked_platforms(content: dict[str, Any]) -> list[str]:
+    return creators.get_blocked_platforms(
+        str(content.get("niche") or ""),
+        str(content.get("creator_slug") or ""),
+        str(content.get("creator_name") or ""),
+    )
 
 
 def _check_publish_guards(
@@ -1130,11 +1153,11 @@ def _check_publish_guards(
         except ValueError:
             continue
         diff_sec = abs((target_dt - other_dt).total_seconds())
-        if diff_sec < 6 * 3600:
+        if diff_sec < 3 * 3600:
             diff_h = round(diff_sec / 3600, 1)
             reasons.append(
                 f"Jarak hanya {diff_h} jam dari '{c.get('title_hook') or c['clip_id']}' "
-                f"({other_dt.strftime('%d %b %H:%M WIB')}, {', '.join(p.upper() for p in overlap)}) — rekomendasi min 6 jam."
+                f"({other_dt.strftime('%d %b %H:%M WIB')}, {', '.join(p.upper() for p in overlap)}) — rekomendasi min 3 jam."
             )
 
     if reasons:
@@ -1173,12 +1196,106 @@ def api_update_content(content_id: str, body: UpdateContentBody):
         valid_p = [p for p in body.platforms if p in ("youtube", "facebook", "instagram", "tiktok")]
         if not valid_p:
             raise HTTPException(status_code=400, detail="Pilih minimal 1 platform (youtube/facebook/instagram/tiktok).")
+        blocked = set(_content_blocked_platforms(content))
+        blocked_hits = [p for p in valid_p if p in blocked]
+        if blocked_hits:
+            cname = content.get("creator_name") or content.get("creator_slug") or "Kreator ini"
+            raise HTTPException(
+                status_code=400,
+                detail=f"{cname} diblokir untuk platform {', '.join(p.upper() for p in blocked_hits)} (aturan kreator/copyright).",
+            )
         fields["platforms"] = valid_p
     fields["clip"] = clip_copy
     updated = db.update_content(content_id, **fields)
     if updated:
         _sync_content_to_job_meta(updated)
     return updated
+
+
+def _restore_status_after_unschedule(content: dict[str, Any]) -> tuple[str, list[str]]:
+    pr = content.get("publish_results") or {}
+    done_plats = [
+        p
+        for p, r in pr.items()
+        if p in ("youtube", "facebook", "instagram", "tiktok") and isinstance(r, dict) and r.get("ok")
+    ]
+    if done_plats:
+        return "published", done_plats
+    return "saved", list(content.get("platforms") or ["youtube", "facebook"])
+
+
+@app.post("/api/contents/cleanup-stale")
+def api_cleanup_stale_contents(body: CleanupStaleBody = CleanupStaleBody()):
+    cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=body.older_than_days)).isoformat()
+    all_items = db.list_contents(niche=body.niche, limit=500)
+    targets = [
+        c
+        for c in all_items
+        if c.get("status") in ("saved", "failed")
+        and str(c.get("created_at") or c.get("updated_at") or "") < cutoff
+    ]
+    if body.dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "older_than_days": body.older_than_days,
+            "matched_count": len(targets),
+            "items": [
+                {
+                    "id": c["id"],
+                    "niche": c["niche"],
+                    "status": c["status"],
+                    "title_hook": c.get("title_hook") or c.get("headline") or c.get("clip_id"),
+                    "created_at": c.get("created_at") or "",
+                }
+                for c in targets
+            ],
+        }
+
+    deleted_count = 0
+    freed_bytes = 0
+    for c in targets:
+        cid = str(c["id"])
+        job_id = str(c.get("job_id") or "")
+        if db.delete_content(cid):
+            deleted_count += 1
+        if job_id:
+            pipeline.maybe_prune_published_job(job_id)
+
+    remaining_workdirs = {
+        str(c.get("workdir") or "").strip()
+        for c in db.list_contents(limit=500)
+        if str(c.get("workdir") or "").strip()
+    }
+    checked_dirs: set[str] = set()
+    for c in targets:
+        wdir_str = str(c.get("workdir") or "").strip()
+        if not wdir_str or wdir_str in checked_dirs:
+            continue
+        checked_dirs.add(wdir_str)
+        job_id = str(c.get("job_id") or "")
+        if wdir_str in remaining_workdirs:
+            continue
+        if job_id and db.get_job(job_id):
+            continue
+        wpath = Path(wdir_str)
+        if wpath.exists():
+            try:
+                for p in wpath.rglob("*"):
+                    if p.is_file():
+                        freed_bytes += p.stat().st_size
+            except OSError:
+                pass
+            shutil.rmtree(wpath, ignore_errors=True)
+
+    scheduler.sync_content_schedules()
+    return {
+        "ok": True,
+        "dry_run": False,
+        "older_than_days": body.older_than_days,
+        "deleted_count": deleted_count,
+        "freed_mb": round(freed_bytes / (1024 * 1024), 1),
+    }
 
 
 @app.post("/api/contents/{content_id}/schedule")
@@ -1191,6 +1308,14 @@ def api_schedule_content(content_id: str, body: ScheduleContentBody):
     platforms = [p for p in body.platforms if p in ("youtube", "facebook", "instagram", "tiktok")]
     if not platforms:
         raise HTTPException(status_code=400, detail="Pilih minimal 1 platform (youtube/facebook/instagram/tiktok).")
+    blocked = set(_content_blocked_platforms(content))
+    blocked_hits = [p for p in platforms if p in blocked]
+    if blocked_hits:
+        cname = content.get("creator_name") or content.get("creator_slug") or "Kreator ini"
+        raise HTTPException(
+            status_code=409,
+            detail=f"Kreator '{cname}' diblokir untuk platform {', '.join(p.upper() for p in blocked_hits)} (aturan kreator/copyright).",
+        )
     try:
         run_dt = scheduler.parse_scheduled_wib(body.scheduled_at)
     except ValueError as exc:
@@ -1214,11 +1339,13 @@ def api_schedule_content(content_id: str, body: ScheduleContentBody):
                 ),
             )
 
+    note = body.schedule_note if body.schedule_note is not None else str(content.get("schedule_note") or "")
     updated = db.update_content(
         content_id,
         status="scheduled",
         scheduled_at=run_dt.isoformat(timespec="seconds"),
         platforms=platforms,
+        schedule_note=note.strip(),
         error="",
     )
     scheduler.sync_content_schedules()
@@ -1232,9 +1359,71 @@ def api_unschedule_content(content_id: str):
         raise HTTPException(status_code=404, detail="Content tidak ditemukan.")
     if content["status"] == "publishing":
         raise HTTPException(status_code=409, detail="Content sedang dipublish.")
-    updated = db.update_content(content_id, status="saved", scheduled_at="", error="")
+    restore_status, restore_platforms = _restore_status_after_unschedule(content)
+    updated = db.update_content(
+        content_id,
+        status=restore_status,
+        platforms=restore_platforms,
+        scheduled_at="",
+        schedule_note="",
+        error="",
+    )
     scheduler.sync_content_schedules()
     return updated
+
+
+@app.post("/api/contents/{content_id}/swap-schedule")
+def api_swap_schedule(content_id: str, body: SwapScheduleBody):
+    old = db.get_content(content_id)
+    if not old:
+        raise HTTPException(status_code=404, detail="Slot jadwal tidak ditemukan.")
+    if old["status"] != "scheduled":
+        raise HTTPException(status_code=409, detail="Hanya slot berstatus scheduled yang bisa ditukar.")
+    rep = db.get_content(body.replacement_id)
+    if not rep:
+        raise HTTPException(status_code=404, detail="Konten pengganti tidak ditemukan.")
+    if rep["id"] == old["id"]:
+        raise HTTPException(status_code=400, detail="Pilih konten pengganti yang berbeda.")
+    if rep["niche"] != old["niche"]:
+        raise HTTPException(status_code=400, detail="Konten pengganti harus dari niche yang sama.")
+    if rep["status"] in ("publishing", "scheduled"):
+        raise HTTPException(status_code=409, detail="Konten pengganti sedang terjadwal atau dipublish.")
+
+    restore_status, restore_platforms = _restore_status_after_unschedule(old)
+    slot_time = str(old.get("scheduled_at") or "")
+    slot_platforms = list(old.get("platforms") or ["youtube", "facebook"])
+    rep_blocked = set(_content_blocked_platforms(rep))
+    blocked_hits = [p for p in slot_platforms if p in rep_blocked]
+    if blocked_hits:
+        cname = rep.get("creator_name") or rep.get("creator_slug") or "Kreator ini"
+        raise HTTPException(
+            status_code=409,
+            detail=f"Kreator '{cname}' diblokir untuk platform {', '.join(p.upper() for p in blocked_hits)} (aturan kreator/copyright).",
+        )
+    note = (
+        body.schedule_note.strip()
+        if body.schedule_note is not None
+        else str(old.get("schedule_note") or "")
+    )
+
+    updated_old = db.update_content(
+        old["id"],
+        status=restore_status,
+        platforms=restore_platforms,
+        scheduled_at="",
+        schedule_note="",
+        error="",
+    )
+    updated_rep = db.update_content(
+        rep["id"],
+        status="scheduled",
+        scheduled_at=slot_time,
+        platforms=slot_platforms,
+        schedule_note=note,
+        error="",
+    )
+    scheduler.sync_content_schedules()
+    return {"ok": True, "old": updated_old, "replacement": updated_rep}
 
 
 @app.post("/api/contents/{content_id}/publish")
@@ -1524,6 +1713,7 @@ def api_schedule_queue(
         out.append({
             **c,
             "platform_credits": credits,
+            "blocked_platforms": _content_blocked_platforms(c),
             "done_platforms": done_platforms,
             "pending_platforms": pending_platforms,
             "media_files": media_files,
@@ -1637,6 +1827,9 @@ def api_update_schedule(niche: str, body: UpdateScheduleBody):
         auto_upload=False,
         max_clips=body.max_clips,
         planner=body.planner,
+        videos_per_run=body.videos_per_run,
+        friday_videos_per_run=body.friday_videos_per_run,
+        auto_cleanup_raw=body.auto_cleanup_raw,
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Jadwal tidak ditemukan.")
@@ -1645,11 +1838,11 @@ def api_update_schedule(niche: str, body: UpdateScheduleBody):
 
 
 @app.post("/api/schedules/{niche}/run-now")
-def api_run_schedule_now(niche: str):
+def api_run_schedule_now(niche: str, body: RunAutopilotBody = RunAutopilotBody()):
     if niche not in ("podcast", "gaming"):
         raise HTTPException(status_code=400, detail="Niche harus podcast atau gaming.")
     try:
-        return scheduler.run_autopilot_niche(niche)
+        return scheduler.run_autopilot_niche(niche, count_override=body.count)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -1931,7 +2124,11 @@ def api_analytics_ai_insight(
         data = analytics.get_niche_analytics(niche=niche, force=False)
         insight, tokens, model = llm.analyze_account_performance(niche, data)
         saved = db.save_analytics_insight(niche=niche, insight=insight, model=model, tokens_used=tokens)
-        return {"ok": True, **saved}
+        return {
+            "ok": True,
+            **saved,
+            "insight_history": db.list_analytics_insight_history(niche, limit=10),
+        }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -2001,23 +2198,6 @@ def api_dashboard():
     }
 
 
-@app.put("/api/analytics/video-method")
-def api_set_video_method(body: SetVideoMethodBody):
-    try:
-        db.set_video_publish_method(body.niche, body.platform, body.video_id, body.method)
-        recomp = analytics.recompute_cached_methods(body.niche)
-        return {
-            "ok": True,
-            "niche": body.niche,
-            "platform": body.platform,
-            "video_id": body.video_id,
-            "method": body.method,
-            "method_comparison": recomp["method_comparison"] if recomp else None,
-        }
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
-
-
 @app.post("/api/analytics/insight")
 def api_save_analytics_insight(body: SaveInsightBody):
     try:
@@ -2027,7 +2207,11 @@ def api_save_analytics_insight(body: SaveInsightBody):
             model=body.model,
             tokens_used=body.tokens_used,
         )
-        return {"ok": True, **saved}
+        return {
+            "ok": True,
+            **saved,
+            "insight_history": db.list_analytics_insight_history(body.niche, limit=10),
+        }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 

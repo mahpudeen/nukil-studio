@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, Loader2, LogIn, Send, X } from "lucide-react";
 import { api } from "../api";
 import type { Niche, TikTokCreatorInfo } from "../types";
+import { MobileVideoPlayer } from "./MobileVideoPlayer";
 
 const PRIVACY_LABELS: Record<string, string> = {
   PUBLIC_TO_EVERYONE: "Public (Everyone)",
@@ -183,7 +184,7 @@ export function TikTokPublishModal({
       aria-modal="true"
       aria-label="Publish to TikTok"
     >
-      <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-white/15 bg-[#121926] p-5 shadow-2xl sm:p-6">
+      <div className="max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-white/15 bg-[#121926] p-4 shadow-2xl sm:rounded-3xl sm:p-6">
         <div className="flex items-center justify-between border-b border-white/10 pb-3.5">
           <div>
             <h2 className="text-lg font-extrabold text-[#F8FAFC]">Publish to TikTok</h2>
@@ -204,12 +205,9 @@ export function TikTokPublishModal({
         <div className="mt-5 grid gap-5 md:grid-cols-12">
           {/* Left: Video Preview */}
           <div className="md:col-span-4">
-            <video
-              controls
-              preload="metadata"
+            <MobileVideoPlayer
               poster={posterUrl}
               src={videoUrl}
-              className="aspect-[9/16] w-full rounded-2xl border border-white/10 bg-black object-cover"
             />
             <p className="mt-2 text-center text-xs text-[#94A3B8]">
               Durasi: {duration}s

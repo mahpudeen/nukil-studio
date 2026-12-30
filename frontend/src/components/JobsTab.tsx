@@ -21,6 +21,7 @@ import { api } from "../api";
 import type { ClipMeta, Job, JobLog, JobStatus, PhotoPostMeta, RenderOpts } from "../types";
 import { PHOTO_STYLES, PhotoEditorCard } from "./PhotoEditorCard";
 import { TikTokPublishModal } from "./TikTokPublishModal";
+import { MobileVideoPlayer } from "./MobileVideoPlayer";
 
 const DEFAULT_RENDER_OPTS: RenderOpts = {
   jump_cut: true,
@@ -382,7 +383,7 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
           </button>
         </div>
 
-        <div className="space-y-2.5">
+        <div className="max-h-64 space-y-2.5 overflow-y-auto pr-1 lg:max-h-none lg:overflow-visible lg:pr-0">
           {jobs.length === 0 && (
             <div className="rounded-2xl border border-dashed border-white/15 bg-[#182235]/50 p-6 text-center text-sm text-[#94A3B8]">
               Belum ada job. Mulai dari tab Generate.
@@ -433,7 +434,7 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
           </div>
         ) : (
           <>
-            <div className="rounded-3xl border border-white/10 bg-[#182235] p-5">
+            <div className="rounded-3xl border border-white/10 bg-[#182235] p-4 sm:p-5">
               <div className="flex flex-col gap-3">
                 <div className="min-w-0">
                   <h3 className="break-words text-lg font-extrabold leading-snug text-[#F8FAFC]">
@@ -563,7 +564,7 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
                       value={addClipPrompt}
                       onChange={(e) => setAddClipPrompt(e.target.value)}
                       placeholder="Instruksi opsional (mis: cari bagian bahas gaji / clutch ronde 2)"
-                      className="min-w-[200px] flex-1 rounded-lg border border-white/15 bg-[#182235] px-3 py-1.5 text-xs text-[#F8FAFC]"
+                      className="w-full min-w-0 flex-1 rounded-lg border border-white/15 bg-[#182235] px-3 py-1.5 text-xs text-[#F8FAFC] sm:min-w-[200px]"
                     />
                     <button
                       type="button"
@@ -607,7 +608,7 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
                       value={photoPrompt}
                       onChange={(e) => setPhotoPrompt(e.target.value)}
                       placeholder="Instruksi opsional (mis: fokus quote soal disiplin)"
-                      className="min-w-[200px] flex-1 rounded-lg border border-white/15 bg-[#182235] px-3 py-1.5 text-xs text-[#F8FAFC]"
+                      className="w-full min-w-0 flex-1 rounded-lg border border-white/15 bg-[#182235] px-3 py-1.5 text-xs text-[#F8FAFC] sm:min-w-[200px]"
                     />
                     <button
                       type="button"
@@ -655,16 +656,13 @@ export function JobsTab({ jobs, selectedId, onSelect, onRefresh, savedContentMap
                   return (
                   <div
                     key={clip.id}
-                    className="grid gap-5 rounded-3xl border border-white/10 bg-[#182235] p-5 md:grid-cols-12"
+                    className="grid gap-5 rounded-3xl border border-white/10 bg-[#182235] p-4 sm:p-5 md:grid-cols-12"
                   >
                     <div className="md:col-span-4">
-                      <video
+                      <MobileVideoPlayer
                         key={`${clip.id}-${ver}`}
-                        controls
-                        preload="metadata"
                         poster={clip.thumb ? `/api/jobs/${detail.id}/files/${clip.thumb}?v=${ver}` : undefined}
                         src={`/api/jobs/${detail.id}/files/${clip.file}?v=${ver}`}
-                        className="aspect-[9/16] w-full rounded-2xl border border-white/10 bg-black object-cover"
                       />
                       <div className="mt-2.5 flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-[#94A3B8]">

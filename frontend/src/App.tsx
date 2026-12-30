@@ -353,24 +353,24 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#121926] text-[#F8FAFC]">
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[#121926]/90 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-          <div className="flex items-center gap-2.5">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:h-16 sm:gap-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
             <img
               src="/favicon.svg"
               alt="Nukil Studio"
-              className="h-9 w-9 rounded-xl border border-white/10"
+              className="h-8 w-8 shrink-0 rounded-xl border border-white/10 sm:h-9 sm:w-9"
             />
-            <div>
-              <p className="text-sm font-extrabold tracking-wide">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-extrabold tracking-wide">
                 NUKIL <span className="text-[#08E8F8]">STUDIO</span>
               </p>
-              <p className="text-[11px] text-[#94A3B8]">content.nukil.my.id</p>
+              <p className="hidden text-[11px] text-[#94A3B8] sm:block">content.nukil.my.id</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex shrink-0 items-center gap-1.5 text-xs sm:gap-2">
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-bold ${
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-bold sm:px-3 ${
                 health?.active_job_id
                   ? "border-sky-400/40 bg-sky-500/15 text-sky-300"
                   : "border-emerald-400/35 bg-emerald-500/10 text-emerald-300"
@@ -385,16 +385,16 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleLogout}
-                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1 font-bold text-[#CBD5E1] transition hover:border-white/30 hover:bg-white/10 hover:text-[#F8FAFC]"
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-2.5 py-1 font-bold text-[#CBD5E1] transition hover:border-white/30 hover:bg-white/10 hover:text-[#F8FAFC] sm:px-3"
               >
                 <LogOut className="h-3 w-3" />
-                Keluar
+                <span className="hidden sm:inline">Keluar</span>
               </button>
             )}
           </div>
         </div>
 
-        <nav className="mx-auto flex max-w-6xl gap-1.5 overflow-x-auto px-4 pt-1.5 pb-3 sm:px-6">
+        <nav className="no-scrollbar mx-auto flex max-w-6xl snap-x gap-1.5 overflow-x-auto px-3 pt-1 pb-2.5 sm:px-6 sm:pt-1.5 sm:pb-3">
           {navItems.map(({ key, label, icon: Icon }) => {
             const active = tab === key;
             return (
@@ -407,7 +407,7 @@ export default function App() {
                     navigate(key);
                   }
                 }}
-                className={`inline-flex shrink-0 items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
+                className={`inline-flex shrink-0 snap-start items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition sm:px-3.5 ${
                   active
                     ? "border-[#08E8F8]/45 bg-[#182235] text-[#08E8F8]"
                     : "border-transparent text-[#94A3B8] hover:bg-white/5 hover:text-[#F8FAFC]"
@@ -421,7 +421,7 @@ export default function App() {
         </nav>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+      <main className="mx-auto max-w-6xl px-3 py-4 sm:px-6 sm:py-8">
         <Suspense
           fallback={
             <div className="flex items-center justify-center py-20 text-sm font-semibold text-[#94A3B8]">

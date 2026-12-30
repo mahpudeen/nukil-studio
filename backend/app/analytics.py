@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from . import db, tiktok
+from . import creators, db, tiktok
 from .config import settings
 
 GRAPH_VERSION = "v21.0"
@@ -251,9 +251,13 @@ def _fetch_youtube(niche: str) -> dict[str, Any]:
                                         "thumbnail_url": thumb_url,
                                         "url": vurl,
                                         "views": views,
+                                        "reach": None,
+                                        "shares": None,
+                                        "saved": None,
                                         "likes": likes,
                                         "comments": comments,
                                         "engagement_rate": eng,
+                                        "media_format": "video",
                                         "caption": str(vsn.get("description") or "")[:300],
                                     }
                                 )
@@ -349,9 +353,13 @@ def _fetch_facebook(niche: str) -> dict[str, Any]:
                     "thumbnail_url": thumb_url,
                     "url": url,
                     "views": views,
+                    "reach": None,
+                    "shares": None,
+                    "saved": None,
                     "likes": likes,
                     "comments": comments,
                     "engagement_rate": eng,
+                    "media_format": "video",
                     "caption": desc[:300],
                 }
             )
@@ -486,6 +494,8 @@ def _fetch_instagram(niche: str) -> dict[str, Any]:
                 )
             else:
                 eng = None
+            mt = str(d.get("media_type") or "").upper()
+            media_format = "carousel" if mt == "CAROUSEL_ALBUM" else ("photo" if mt == "IMAGE" else "video")
             videos.append(
                 {
                     "id": mid,
@@ -502,6 +512,7 @@ def _fetch_instagram(niche: str) -> dict[str, Any]:
                     "likes": likes,
                     "comments": comments,
                     "engagement_rate": eng,
+                    "media_format": media_format,
                     "caption": cap[:300],
                 }
             )
@@ -654,9 +665,13 @@ def _fetch_tiktok(niche: str) -> dict[str, Any]:
                         "thumbnail_url": str(item.get("cover_image_url") or ""),
                         "url": url,
                         "views": views,
+                        "reach": None,
+                        "shares": shares,
+                        "saved": None,
                         "likes": likes,
                         "comments": comments,
                         "engagement_rate": eng,
+                        "media_format": "video",
                         "caption": desc[:300],
                     }
                 )
@@ -706,159 +721,6 @@ def _norm_key_text(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()[:36]
 
 
-def _new_method_bucket() -> dict[str, Any]:
-    return {
-        "count": 0,
-        "views_count": 0,
-        "total_views": 0,
-        "avg_views": 0,
-        "median_views": 0,
-        "total_likes": 0,
-        "avg_likes": 0.0,
-        "total_comments": 0,
-        "avg_comments": 0.0,
-        "avg_engagement_rate": 0.0,
-        "_views": [],
-        "_engs": [],
-    }
-
-
-def _finalize_bucket(b: dict[str, Any]) -> dict[str, Any]:
-    views_list = b.pop("_views", [])
-    engs_list = b.pop("_engs", [])
-    b["avg_views"] = round(b["total_views"] / b["views_count"]) if b["views_count"] > 0 else 0
-    b["median_views"] = round(statistics.median(views_list)) if views_list else 0
-    b["avg_likes"] = round(b["total_likes"] / b["count"], 1) if b["count"] > 0 else 0.0
-    b["avg_comments"] = round(b["total_comments"] / b["count"], 1) if b["count"] > 0 else 0.0
-    b["avg_engagement_rate"] = round(sum(engs_list) / len(engs_list), 2) if engs_list else 0.0
-    return b
-
-
-def _accumulate_bucket(b: dict[str, Any], v: dict[str, Any]) -> None:
-    b["count"] += 1
-    b["total_likes"] += _safe_int(v.get("likes"))
-    b["total_comments"] += _safe_int(v.get("comments"))
-    if v.get("views") is not None:
-        vw = _safe_int(v.get("views"))
-        b["views_count"] += 1
-        b["total_views"] += vw
-        b["_views"].append(vw)
-    if v.get("engagement_rate") is not None:
-        try:
-            b["_engs"].append(float(v["engagement_rate"]))
-        except (TypeError, ValueError):
-            pass
-
-
-def _attach_publish_methods(niche: str, videos: list[dict[str, Any]]) -> dict[str, Any]:
-    overrides = db.list_video_publish_methods(niche)
-    contents = db.list_contents(niche=niche, limit=500)
-    by_id: dict[tuple[str, str], str] = {}
-    by_url: dict[tuple[str, str], str] = {}
-    by_text: dict[tuple[str, str], str] = {}
-    token_entries: list[tuple[str, set[str], str]] = []
-
-    for c in contents:
-        pr = c.get("publish_results") or {}
-        if not isinstance(pr, dict):
-            continue
-        title_key = _norm_key_text(str(c.get("title_hook") or ""))
-        cap_key = _norm_key_text(str(c.get("caption") or ""))
-        toks = _sig_tokens(f"{c.get('title_hook', '')}\n{c.get('caption', '')}")
-        for plat, res in pr.items():
-            if not isinstance(res, dict) or not res.get("ok"):
-                continue
-            method = "manual" if str(res.get("method") or "").lower() == "manual" else "api"
-            rid = str(res.get("id") or "").strip()
-            rurl = str(res.get("url") or "").strip().rstrip("/").lower()
-            if rid:
-                by_id[(plat, rid)] = method
-            if rurl:
-                by_url[(plat, rurl)] = method
-            if title_key:
-                by_text[(plat, title_key)] = method
-            if cap_key:
-                by_text[(plat, cap_key)] = method
-            if len(toks) >= 4:
-                token_entries.append((plat, toks, method))
-
-    buckets: dict[str, dict[str, Any]] = {
-        "api": _new_method_bucket(),
-        "manual": _new_method_bucket(),
-        "untagged": _new_method_bucket(),
-    }
-    by_platform: dict[str, dict[str, dict[str, Any]]] = {
-        p: {"api": _new_method_bucket(), "manual": _new_method_bucket()}
-        for p in ("youtube", "facebook", "instagram", "tiktok")
-    }
-
-    for v in videos:
-        plat = str(v.get("platform") or "")
-        vid = str(v.get("id") or "").strip()
-        vurl = str(v.get("url") or "").strip().rstrip("/").lower()
-        tkey = _norm_key_text(str(v.get("title") or ""))
-        ckey = _norm_key_text(str(v.get("caption") or ""))
-
-        method = overrides.get((plat, vid))
-        source = "override" if method else ""
-        if not method:
-            method = by_id.get((plat, vid)) or by_url.get((plat, vurl))
-            if not method and tkey:
-                method = by_text.get((plat, tkey))
-            if not method and ckey:
-                method = by_text.get((plat, ckey))
-            if not method and plat == "instagram" and vurl:
-                for (bp, bu), bm in by_url.items():
-                    if bp == "instagram" and (vurl in bu or bu in vurl):
-                        method = bm
-                        break
-            if not method and token_entries:
-                vtoks = _sig_tokens(f"{v.get('title', '')}\n{v.get('caption', '')}")
-                if len(vtoks) >= 4:
-                    for ep, etoks, em in token_entries:
-                        if ep == plat and len(vtoks & etoks) >= 4:
-                            method = em
-                            break
-            if method:
-                source = "auto"
-
-        v["publish_method"] = method or None
-        v["publish_method_source"] = source or None
-        if method in ("api", "manual"):
-            _accumulate_bucket(buckets[method], v)
-            if plat in by_platform:
-                _accumulate_bucket(by_platform[plat][method], v)
-        else:
-            _accumulate_bucket(buckets["untagged"], v)
-
-    return {
-        "api": _finalize_bucket(buckets["api"]),
-        "manual": _finalize_bucket(buckets["manual"]),
-        "untagged": _finalize_bucket(buckets["untagged"]),
-        "by_platform": {
-            plat: {
-                "api": _finalize_bucket(sub["api"]),
-                "manual": _finalize_bucket(sub["manual"]),
-            }
-            for plat, sub in by_platform.items()
-        },
-    }
-
-
-def recompute_cached_methods(niche: str) -> dict[str, Any] | None:
-    """Recompute API vs Manual stats against the in-memory analytics cache (0 external API calls)."""
-    with _cache_lock:
-        entry = _analytics_cache.get(niche)
-        if not entry:
-            return None
-        ts, data = entry
-        videos = list(data.get("videos") or [])
-        method_comparison = _attach_publish_methods(niche, videos)
-        updated = {**data, "videos": videos, "method_comparison": method_comparison}
-        _analytics_cache[niche] = (ts, updated)
-        return {"method_comparison": method_comparison, "videos": videos}
-
-
 _REPURPOSE_STOPWORDS = {
     "yang", "dan", "ini", "itu", "bikin", "banget", "kalau", "kalo", "buat", "dari",
     "untuk", "pada", "dengan", "tapi", "cuma", "bisa", "lagi", "pas", "jadi", "sama",
@@ -868,6 +730,29 @@ _REPURPOSE_STOPWORDS = {
     "nukilgaming", "viral", "fyp",
 }
 
+_PLAT_ORDER = ("youtube", "facebook", "instagram", "tiktok")
+_DAY_LABELS = ("Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min")
+_TIME_SLOTS = (
+    ("00-06", "00–06 Dini Hari", 0, 6),
+    ("06-09", "06–09 Pagi", 6, 9),
+    ("09-12", "09–12 Siang Awal", 9, 12),
+    ("12-15", "12–15 Siang", 12, 15),
+    ("15-18", "15–18 Sore", 15, 18),
+    ("18-21", "18–21 Prime Time", 18, 21),
+    ("21-24", "21–24 Malam", 21, 24),
+)
+_DURATION_BUCKETS = (
+    ("<25s", "< 25s", 0, 25),
+    ("25-40s", "25–40s", 25, 40),
+    ("40-60s", "40–60s", 40, 60),
+    (">60s", "> 60s", 60, 10**9),
+)
+_FORMAT_LABELS = (
+    ("video", "Video / Reels"),
+    ("photo", "Foto"),
+    ("carousel", "Carousel"),
+)
+
 
 def _strip_meta_lines(text: str) -> str:
     kept: list[str] = []
@@ -876,7 +761,7 @@ def _strip_meta_lines(text: str) -> str:
         if not st:
             continue
         low = st.lower()
-        if low.startswith("sc:") or low.startswith("sumber:") or low.startswith("source:"):
+        if low.startswith(("sc:", "sumber:", "source:", "credit:")):
             continue
         # Remove hashtags so creator/brand tags don't create false matches
         st = re.sub(r"#[a-z0-9_]+", " ", st, flags=re.IGNORECASE)
@@ -907,19 +792,577 @@ def _has_cross_match(video: dict[str, Any], candidates: list[dict[str, Any]]) ->
     return False
 
 
-def _find_repurpose_opportunities(niche: str, platforms: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    yt_p = platforms.get("youtube") or {}
-    fb_p = platforms.get("facebook") or {}
-    ig_p = platforms.get("instagram") or {}
-    yt_ok = bool(yt_p.get("connected") and not yt_p.get("error"))
-    fb_ok = bool(fb_p.get("connected") and not fb_p.get("error"))
-    ig_ok = bool(ig_p.get("connected") and not ig_p.get("error"))
-    yt_vids = yt_p.get("videos") or []
-    fb_vids = fb_p.get("videos") or []
-    ig_vids = ig_p.get("videos") or []
-    contents = db.list_contents(niche=niche, limit=500)
+def _parse_wib_dt(iso_str: str) -> dt.datetime | None:
+    raw = str(iso_str or "").strip()
+    if not raw:
+        return None
+    norm = re.sub(r"\+0000$", "+00:00", raw)
+    if norm.endswith("Z"):
+        norm = norm[:-1] + "+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(norm)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(_WIB)
+
+
+def _build_creator_lookup(niche: str) -> tuple[dict[str, str], dict[str, str]]:
+    handle_map: dict[str, str] = {}
+    slug_map: dict[str, str] = {}
+    try:
+        items = creators.list_creators(niche)
+    except Exception:
+        items = []
+    for c in items:
+        cname = str(c.get("name") or "").strip()
+        if not cname:
+            continue
+        slug = str(c.get("slug") or "").strip().lower()
+        if slug:
+            slug_map[slug] = cname
+        handle_map[cname.lower()] = cname
+        h = str(c.get("handle") or "").strip().lower()
+        if h:
+            handle_map[h] = cname
+            handle_map[h.lstrip("@")] = cname
+        socials = c.get("socials") or {}
+        if isinstance(socials, dict):
+            for s_val in socials.values():
+                if not s_val:
+                    continue
+                sv = str(s_val).strip().lower()
+                if sv:
+                    handle_map[sv] = cname
+                    handle_map[sv.lstrip("@")] = cname
+    return slug_map, handle_map
+
+
+def _clean_source_credit(raw: str) -> str:
+    txt = str(raw or "").strip()
+    txt = re.sub(r"https?://\S+", "", txt).strip()
+    txt = re.sub(
+        r"^(?:youtube|yt|instagram|ig|tiktok|tt|facebook|fb|channel|ch|creator|kreator)\s*[:\-–—]?\s*",
+        "",
+        txt,
+        flags=re.IGNORECASE,
+    ).strip()
+    txt = re.split(r"[|•·\n]", txt)[0].strip()
+    txt = re.sub(r"\s+", " ", txt).strip(" -–—,:;")
+    return txt[:40] if txt else ""
+
+
+def _attach_creators_and_content(
+    niche: str,
+    videos: list[dict[str, Any]],
+    contents: list[dict[str, Any]],
+) -> None:
+    slug_map, handle_map = _build_creator_lookup(niche)
+    by_id: dict[tuple[str, str], dict[str, Any]] = {}
+    by_url: dict[tuple[str, str], dict[str, Any]] = {}
+    by_text: dict[tuple[str, str], dict[str, Any]] = {}
+    token_entries: list[tuple[set[str], dict[str, Any]]] = []
+
+    for c in contents:
+        toks = _sig_tokens(f"{c.get('title_hook', '')}\n{c.get('caption', '')}")
+        if len(toks) >= 3:
+            token_entries.append((toks, c))
+        tkey = _norm_key_text(str(c.get("title_hook") or ""))
+        ckey = _norm_key_text(str(c.get("caption") or ""))
+        pr = c.get("publish_results") or {}
+        if not isinstance(pr, dict):
+            continue
+        for plat, res in pr.items():
+            if not isinstance(res, dict) or not res.get("ok"):
+                continue
+            rid = str(res.get("id") or "").strip()
+            rurl = str(res.get("url") or "").strip().rstrip("/").lower()
+            if rid:
+                by_id[(plat, rid)] = c
+            if rurl:
+                by_url[(plat, rurl)] = c
+            if tkey:
+                by_text[(plat, tkey)] = c
+            if ckey:
+                by_text[(plat, ckey)] = c
+
+    credit_re = re.compile(r"(?im)^(?:sc|sumber|source|credit)\s*:\s*(.+)$")
+    mention_re = re.compile(r"@[a-z0-9._]{2,}", re.IGNORECASE)
+
+    for v in videos:
+        plat = str(v.get("platform") or "")
+        vid = str(v.get("id") or "").strip()
+        vurl = str(v.get("url") or "").strip().rstrip("/").lower()
+        tkey = _norm_key_text(str(v.get("title") or ""))
+        ckey = _norm_key_text(str(v.get("caption") or ""))
+
+        matched_content: dict[str, Any] | None = (
+            by_id.get((plat, vid))
+            or by_url.get((plat, vurl))
+            or (by_text.get((plat, tkey)) if tkey else None)
+            or (by_text.get((plat, ckey)) if ckey else None)
+        )
+        if not matched_content and plat == "instagram" and vurl:
+            for (bp, bu), bc in by_url.items():
+                if bp == "instagram" and (vurl in bu or bu in vurl):
+                    matched_content = bc
+                    break
+        if not matched_content and token_entries:
+            vtoks = _sig_tokens(f"{v.get('title', '')}\n{v.get('caption', '')}")
+            if len(vtoks) >= 3:
+                best_score = 0
+                best_c: dict[str, Any] | None = None
+                for ctoks, c in token_entries:
+                    inter_len = len(vtoks & ctoks)
+                    if inter_len >= 3 and inter_len > best_score:
+                        best_score = inter_len
+                        best_c = c
+                matched_content = best_c
+
+        v["content_id"] = str(matched_content.get("id") or "") if matched_content else ""
+
+        creator_name = ""
+        if matched_content:
+            cslug = str(matched_content.get("creator_slug") or "").strip().lower()
+            if cslug:
+                creator_name = slug_map.get(cslug) or cslug.replace("-", " ").title()
+            if not creator_name:
+                cname_raw = str(matched_content.get("creator_name") or "").strip()
+                if cname_raw:
+                    creator_name = handle_map.get(cname_raw.lower()) or cname_raw
+
+        caption = str(v.get("caption") or "")
+        if not creator_name:
+            m = credit_re.search(caption)
+            if m:
+                raw_credit = m.group(1).strip()
+                for h in mention_re.findall(raw_credit):
+                    found = handle_map.get(h.lower())
+                    if found:
+                        creator_name = found
+                        break
+                if not creator_name:
+                    cleaned = _clean_source_credit(raw_credit)
+                    if cleaned:
+                        creator_name = handle_map.get(cleaned.lower()) or cleaned
+        if not creator_name:
+            for h in mention_re.findall(caption):
+                hl = h.lower()
+                if hl in ("@nukilpodcast", "@nukilgaming"):
+                    continue
+                found = handle_map.get(hl)
+                if found:
+                    creator_name = found
+                    break
+        v["creator"] = creator_name
+
+
+def _build_clip_matrix(
+    videos: list[dict[str, Any]],
+    contents: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    content_by_id = {str(c.get("id") or ""): c for c in contents if c.get("id")}
+    clusters: list[dict[str, Any]] = []
+    by_content_key: dict[str, dict[str, Any]] = {}
+
+    for v in videos:
+        plat = str(v.get("platform") or "")
+        cid = str(v.get("content_id") or "")
+        target: dict[str, Any] | None = None
+
+        if cid:
+            existing = by_content_key.get(cid)
+            if existing and plat not in existing["plats"]:
+                target = existing
+            elif not existing:
+                target = {"key": f"content:{cid}", "content_id": cid, "plats": {}, "videos": []}
+                by_content_key[cid] = target
+                clusters.append(target)
+
+        if target is None:
+            for cl in clusters:
+                if plat in cl["plats"]:
+                    continue
+                if _has_cross_match(v, cl["videos"]):
+                    target = cl
+                    break
+
+        if target is None:
+            target = {
+                "key": f"{plat}:{v.get('id') or len(clusters)}",
+                "content_id": cid,
+                "plats": {},
+                "videos": [],
+            }
+            clusters.append(target)
+
+        target["plats"][plat] = v
+        target["videos"].append(v)
+
+    matrix: list[dict[str, Any]] = []
+    for cl in clusters:
+        vlist = cl["videos"]
+        cid = str(cl.get("content_id") or "")
+        cref = content_by_id.get(cid) if cid else None
+        best_v = max(vlist, key=lambda x: (_safe_int(x.get("views")), _safe_int(x.get("likes"))))
+        title = (
+            str(cref.get("title_hook") or "").strip() if cref else ""
+        ) or str(best_v.get("title") or "")
+        thumb = next((str(x.get("thumbnail_url") or "") for x in vlist if x.get("thumbnail_url")), "")
+        creator = next((str(x.get("creator") or "") for x in vlist if x.get("creator")), "")
+        dur = next((_safe_int(x.get("duration_sec")) for x in vlist if _safe_int(x.get("duration_sec")) > 0), None)
+        pub_latest = max((str(x.get("published_at") or "") for x in vlist), default="")
+        media_format = str(vlist[0].get("media_format") or "video")
+
+        plat_cells: dict[str, dict[str, Any]] = {}
+        total_views = 0
+        total_likes = 0
+        total_comments = 0
+        total_shares = 0
+        total_saved = 0
+        best_platform = ""
+        best_views = -1
+        for plat, pv in cl["plats"].items():
+            vw = pv.get("views")
+            vw_i = _safe_int(vw) if vw is not None else 0
+            lk = _safe_int(pv.get("likes"))
+            cm = _safe_int(pv.get("comments"))
+            sh = _safe_int(pv.get("shares"))
+            sv = _safe_int(pv.get("saved"))
+            total_views += vw_i
+            total_likes += lk
+            total_comments += cm
+            total_shares += sh
+            total_saved += sv
+            if vw is not None and vw_i > best_views:
+                best_views = vw_i
+                best_platform = plat
+            plat_cells[plat] = {
+                "id": str(pv.get("id") or ""),
+                "views": vw,
+                "likes": lk,
+                "comments": cm,
+                "shares": pv.get("shares"),
+                "saved": pv.get("saved"),
+                "reach": pv.get("reach"),
+                "engagement_rate": pv.get("engagement_rate"),
+                "url": str(pv.get("url") or ""),
+                "published_at": str(pv.get("published_at") or ""),
+            }
+
+        matrix.append(
+            {
+                "clip_key": cl["key"],
+                "title": title,
+                "thumbnail_url": thumb,
+                "creator": creator,
+                "content_id": cid,
+                "published_at": pub_latest,
+                "duration_sec": dur,
+                "media_format": media_format,
+                "total_views": total_views,
+                "total_likes": total_likes,
+                "total_comments": total_comments,
+                "total_shares": total_shares,
+                "total_saved": total_saved,
+                "platform_count": len(plat_cells),
+                "best_platform": best_platform,
+                "platforms": plat_cells,
+            }
+        )
+
+    matrix.sort(key=lambda r: (r["total_views"], r["total_likes"]), reverse=True)
+    return matrix
+
+
+def _build_creator_leaderboard(
+    videos: list[dict[str, Any]],
+    clip_matrix: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    clip_counts: dict[str, int] = {}
+    for row in clip_matrix:
+        cname = str(row.get("creator") or "").strip()
+        if cname:
+            clip_counts[cname] = clip_counts.get(cname, 0) + 1
+
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for v in videos:
+        cname = str(v.get("creator") or "").strip()
+        if not cname:
+            continue
+        groups.setdefault(cname, []).append(v)
+
+    out: list[dict[str, Any]] = []
+    for cname, vlist in groups.items():
+        with_views = [_safe_int(v.get("views")) for v in vlist if v.get("views") is not None]
+        engs = [float(v["engagement_rate"]) for v in vlist if v.get("engagement_rate") is not None]
+        total_views = sum(with_views)
+        avg_views = round(total_views / len(with_views)) if with_views else 0
+        by_plat: dict[str, dict[str, Any]] = {}
+        for p in _PLAT_ORDER:
+            pvs = [v for v in vlist if v.get("platform") == p]
+            if not pvs:
+                continue
+            pv_vals = [_safe_int(v.get("views")) for v in pvs if v.get("views") is not None]
+            ptot = sum(pv_vals)
+            by_plat[p] = {
+                "count": len(pvs),
+                "total_views": ptot,
+                "avg_views": round(ptot / len(pv_vals)) if pv_vals else 0,
+            }
+        best_plat = ""
+        if by_plat:
+            best_plat = max(by_plat.items(), key=lambda kv: (kv[1]["avg_views"], kv[1]["total_views"]))[0]
+        out.append(
+            {
+                "creator": cname,
+                "video_count": len(vlist),
+                "clip_count": clip_counts.get(cname, len(vlist)),
+                "total_views": total_views,
+                "avg_views": avg_views,
+                "total_likes": sum(_safe_int(v.get("likes")) for v in vlist),
+                "total_comments": sum(_safe_int(v.get("comments")) for v in vlist),
+                "total_shares": sum(_safe_int(v.get("shares")) for v in vlist),
+                "total_saved": sum(_safe_int(v.get("saved")) for v in vlist),
+                "avg_engagement_rate": round(sum(engs) / len(engs), 2) if engs else 0.0,
+                "best_platform": best_plat,
+                "by_platform": by_plat,
+            }
+        )
+
+    out.sort(key=lambda r: (r["avg_views"], r["total_views"]), reverse=True)
+    return out
+
+
+def _empty_time_stats() -> dict[str, Any]:
+    return {"count": 0, "views_count": 0, "total_views": 0, "avg_views": 0}
+
+
+def _build_time_performance(videos: list[dict[str, Any]]) -> dict[str, Any]:
+    slots_raw: dict[str, dict[str, Any]] = {
+        key: {
+            "key": key,
+            "label": label,
+            "count": 0,
+            "views_count": 0,
+            "total_views": 0,
+            "avg_views": 0,
+            "by_platform": {p: _empty_time_stats() for p in _PLAT_ORDER},
+        }
+        for key, label, _, _ in _TIME_SLOTS
+    }
+    days_raw: list[dict[str, Any]] = [
+        {
+            "day_index": idx,
+            "label": label,
+            "count": 0,
+            "views_count": 0,
+            "total_views": 0,
+            "avg_views": 0,
+            "by_platform": {p: _empty_time_stats() for p in _PLAT_ORDER},
+        }
+        for idx, label in enumerate(_DAY_LABELS)
+    ]
+
+    for v in videos:
+        wib = _parse_wib_dt(str(v.get("published_at") or ""))
+        if not wib:
+            continue
+        plat = str(v.get("platform") or "")
+        vw = v.get("views")
+        has_v = vw is not None
+        vw_i = _safe_int(vw) if has_v else 0
+
+        slot_key = _TIME_SLOTS[-1][0]
+        for key, _, h_start, h_end in _TIME_SLOTS:
+            if h_start <= wib.hour < h_end:
+                slot_key = key
+                break
+        sr = slots_raw[slot_key]
+        sr["count"] += 1
+        if has_v:
+            sr["views_count"] += 1
+            sr["total_views"] += vw_i
+        if plat in sr["by_platform"]:
+            ps = sr["by_platform"][plat]
+            ps["count"] += 1
+            if has_v:
+                ps["views_count"] += 1
+                ps["total_views"] += vw_i
+
+        dr = days_raw[wib.weekday()]
+        dr["count"] += 1
+        if has_v:
+            dr["views_count"] += 1
+            dr["total_views"] += vw_i
+        if plat in dr["by_platform"]:
+            pd = dr["by_platform"][plat]
+            pd["count"] += 1
+            if has_v:
+                pd["views_count"] += 1
+                pd["total_views"] += vw_i
+
+    slots_out = []
+    for key, _, _, _ in _TIME_SLOTS:
+        sr = slots_raw[key]
+        sr["avg_views"] = round(sr["total_views"] / sr["views_count"]) if sr["views_count"] > 0 else 0
+        for ps in sr["by_platform"].values():
+            ps["avg_views"] = round(ps["total_views"] / ps["views_count"]) if ps["views_count"] > 0 else 0
+        slots_out.append(sr)
+
+    for dr in days_raw:
+        dr["avg_views"] = round(dr["total_views"] / dr["views_count"]) if dr["views_count"] > 0 else 0
+        for pd in dr["by_platform"].values():
+            pd["avg_views"] = round(pd["total_views"] / pd["views_count"]) if pd["views_count"] > 0 else 0
+
+    def _pick_best(rows: list[dict[str, Any]], id_field: str) -> str:
+        cands = [r for r in rows if r["views_count"] >= 2] or [r for r in rows if r["views_count"] >= 1]
+        if not cands:
+            return ""
+        return str(max(cands, key=lambda r: (r["avg_views"], r["total_views"]))[id_field])
+
+    return {
+        "slots": slots_out,
+        "days": days_raw,
+        "best_slot": _pick_best(slots_out, "key"),
+        "best_day": _pick_best(days_raw, "label"),
+    }
+
+
+def _build_duration_and_format_stats(videos: list[dict[str, Any]]) -> dict[str, Any]:
+    dur_buckets = [
+        {
+            "key": key,
+            "label": label,
+            "min": lo,
+            "max": hi,
+            "views": [],
+            "engs": [],
+            "count": 0,
+            "by_platform": {p: {"count": 0, "views": []} for p in _PLAT_ORDER},
+        }
+        for key, label, lo, hi in _DURATION_BUCKETS
+    ]
+    fmt_map = {
+        fmt: {
+            "format": fmt,
+            "label": label,
+            "count": 0,
+            "views": [],
+            "likes": 0,
+            "shares": 0,
+            "saved": 0,
+            "engs": [],
+        }
+        for fmt, label in _FORMAT_LABELS
+    }
+
+    for v in videos:
+        plat = str(v.get("platform") or "")
+        vw = v.get("views")
+        dur = _safe_int(v.get("duration_sec"))
+        if dur > 0:
+            for b in dur_buckets:
+                if b["min"] <= dur < b["max"]:
+                    b["count"] += 1
+                    if vw is not None:
+                        b["views"].append(_safe_int(vw))
+                    if v.get("engagement_rate") is not None:
+                        b["engs"].append(float(v["engagement_rate"]))
+                    if plat in b["by_platform"]:
+                        b["by_platform"][plat]["count"] += 1
+                        if vw is not None:
+                            b["by_platform"][plat]["views"].append(_safe_int(vw))
+                    break
+
+        mfmt = str(v.get("media_format") or "video").lower()
+        if mfmt not in fmt_map:
+            mfmt = "video"
+        fb = fmt_map[mfmt]
+        fb["count"] += 1
+        if vw is not None:
+            fb["views"].append(_safe_int(vw))
+        fb["likes"] += _safe_int(v.get("likes"))
+        fb["shares"] += _safe_int(v.get("shares"))
+        fb["saved"] += _safe_int(v.get("saved"))
+        if v.get("engagement_rate") is not None:
+            fb["engs"].append(float(v["engagement_rate"]))
+
+    by_duration: list[dict[str, Any]] = []
+    for b in dur_buckets:
+        vs = b["views"]
+        es = b["engs"]
+        bp_out = {}
+        for p, pv in b["by_platform"].items():
+            pvs = pv["views"]
+            bp_out[p] = {
+                "count": pv["count"],
+                "avg_views": round(sum(pvs) / len(pvs)) if pvs else 0,
+            }
+        by_duration.append(
+            {
+                "key": b["key"],
+                "label": b["label"],
+                "count": b["count"],
+                "avg_views": round(sum(vs) / len(vs)) if vs else 0,
+                "median_views": round(statistics.median(vs)) if vs else 0,
+                "avg_engagement_rate": round(sum(es) / len(es), 2) if es else 0.0,
+                "by_platform": bp_out,
+            }
+        )
+
+    best_dur_cands = [b for b in by_duration if b["count"] >= 1 and b["avg_views"] > 0]
+    best_duration = (
+        max(best_dur_cands, key=lambda b: (b["avg_views"], b["median_views"]))["key"]
+        if best_dur_cands
+        else ""
+    )
+
+    by_format: list[dict[str, Any]] = []
+    for fmt, _ in _FORMAT_LABELS:
+        fb = fmt_map[fmt]
+        vs = fb["views"]
+        es = fb["engs"]
+        cnt = fb["count"]
+        by_format.append(
+            {
+                "format": fmt,
+                "label": fb["label"],
+                "count": cnt,
+                "avg_views": round(sum(vs) / len(vs)) if vs else 0,
+                "avg_likes": round(fb["likes"] / cnt, 1) if cnt > 0 else 0.0,
+                "avg_shares": round(fb["shares"] / cnt, 1) if cnt > 0 else 0.0,
+                "avg_saved": round(fb["saved"] / cnt, 1) if cnt > 0 else 0.0,
+                "avg_engagement_rate": round(sum(es) / len(es), 2) if es else 0.0,
+            }
+        )
+
+    return {
+        "by_duration": by_duration,
+        "by_format": by_format,
+        "best_duration": best_duration,
+    }
+
+
+def _find_repurpose_opportunities(
+    niche: str,
+    platforms: dict[str, dict[str, Any]],
+    contents: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    thresholds = {"youtube": 1000, "facebook": 300, "instagram": 300, "tiktok": 500}
+    healthy = {
+        p: (platforms.get(p) or {})
+        for p in _PLAT_ORDER
+        if bool((platforms.get(p) or {}).get("connected") and not (platforms.get(p) or {}).get("error"))
+    }
+    if contents is None:
+        contents = db.list_contents(niche=niche, limit=500)
 
     def _match_content_id(video: dict[str, Any]) -> str:
+        existing = str(video.get("content_id") or "")
+        if existing:
+            return existing
         vt = _sig_tokens(f"{video.get('title', '')} {video.get('caption', '')}")
         for c in contents:
             ct = _sig_tokens(f"{c.get('title_hook', '')} {c.get('caption', '')}")
@@ -927,57 +1370,53 @@ def _find_repurpose_opportunities(niche: str, platforms: dict[str, dict[str, Any
                 return str(c.get("id") or "")
         return ""
 
+    raw_candidates: list[dict[str, Any]] = []
+    for src_plat, pdata in healthy.items():
+        min_views = thresholds[src_plat]
+        src_vids = pdata.get("videos") or []
+        for v in sorted(src_vids, key=lambda x: _safe_int(x.get("views")), reverse=True):
+            views = _safe_int(v.get("views"))
+            if views < min_views:
+                break
+            blocked_for_v = set(
+                creators.get_blocked_platforms(niche, "", str(v.get("creator") or ""))
+            )
+            missing = [
+                other
+                for other in _PLAT_ORDER
+                if other != src_plat
+                and other in healthy
+                and other not in blocked_for_v
+                and not _has_cross_match(v, healthy[other].get("videos") or [])
+            ]
+            if missing:
+                raw_candidates.append(
+                    {
+                        "source_platform": src_plat,
+                        "missing_platforms": missing,
+                        "title": v.get("title") or "",
+                        "views": views,
+                        "likes": _safe_int(v.get("likes")),
+                        "duration_sec": v.get("duration_sec"),
+                        "url": v.get("url") or "",
+                        "thumbnail_url": v.get("thumbnail_url") or "",
+                        "content_id": _match_content_id(v),
+                    }
+                )
+
+    raw_candidates.sort(key=lambda x: _safe_int(x.get("views")), reverse=True)
     out: list[dict[str, Any]] = []
-    # FB winners missing on YT/IG
-    if fb_ok:
-        for v in sorted(fb_vids, key=lambda x: _safe_int(x.get("views")), reverse=True):
-            views = _safe_int(v.get("views"))
-            if views < 300:
-                break
-            missing: list[str] = []
-            if yt_ok and not _has_cross_match(v, yt_vids):
-                missing.append("youtube")
-            if ig_ok and not _has_cross_match(v, ig_vids):
-                missing.append("instagram")
-            if missing:
-                out.append({
-                    "source_platform": "facebook",
-                    "missing_platforms": missing,
-                    "title": v.get("title") or "",
-                    "views": views,
-                    "likes": _safe_int(v.get("likes")),
-                    "duration_sec": v.get("duration_sec"),
-                    "url": v.get("url") or "",
-                    "thumbnail_url": v.get("thumbnail_url") or "",
-                    "content_id": _match_content_id(v),
-                })
-
-    # YT winners missing on FB/IG
-    if yt_ok:
-        for v in sorted(yt_vids, key=lambda x: _safe_int(x.get("views")), reverse=True):
-            views = _safe_int(v.get("views"))
-            if views < 1000:
-                break
-            missing = []
-            if fb_ok and not _has_cross_match(v, fb_vids):
-                missing.append("facebook")
-            if ig_ok and not _has_cross_match(v, ig_vids):
-                missing.append("instagram")
-            if missing:
-                out.append({
-                    "source_platform": "youtube",
-                    "missing_platforms": missing,
-                    "title": v.get("title") or "",
-                    "views": views,
-                    "likes": _safe_int(v.get("likes")),
-                    "duration_sec": v.get("duration_sec"),
-                    "url": v.get("url") or "",
-                    "thumbnail_url": v.get("thumbnail_url") or "",
-                    "content_id": _match_content_id(v),
-                })
-
-    out.sort(key=lambda x: _safe_int(x.get("views")), reverse=True)
-    return out[:6]
+    seen_token_sets: list[set[str]] = []
+    for cand in raw_candidates:
+        toks = _sig_tokens(str(cand.get("title") or ""))
+        if toks and any(len(toks & prev) >= 3 or (len(toks | prev) > 0 and len(toks & prev) / len(toks | prev) >= 0.5) for prev in seen_token_sets):
+            continue
+        if toks:
+            seen_token_sets.append(toks)
+        out.append(cand)
+        if len(out) >= 8:
+            break
+    return out
 
 
 def _apply_deltas(niche: str, today: str, platforms: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1010,6 +1449,7 @@ def get_niche_analytics(niche: str, force: bool = False) -> dict[str, Any]:
             if cached and now - cached[0] < _CACHE_TTL_SEC:
                 data = dict(cached[1])
                 data["last_insight"] = db.get_analytics_insight(niche)
+                data["insight_history"] = db.list_analytics_insight_history(niche, limit=10)
                 return data
 
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -1042,11 +1482,17 @@ def get_niche_analytics(niche: str, force: bool = False) -> dict[str, Any]:
     snapshots = _apply_deltas(niche, today, platforms)
 
     all_videos: list[dict[str, Any]] = []
-    for pname in ("youtube", "facebook", "instagram", "tiktok"):
+    for pname in _PLAT_ORDER:
         all_videos.extend(platforms[pname].get("videos") or [])
     all_videos.sort(key=lambda v: str(v.get("published_at") or ""), reverse=True)
-    method_comparison = _attach_publish_methods(niche, all_videos)
-    repurpose_opportunities = _find_repurpose_opportunities(niche, platforms)
+
+    contents = db.list_contents(niche=niche, limit=500)
+    _attach_creators_and_content(niche, all_videos, contents)
+    clip_matrix = _build_clip_matrix(all_videos, contents)
+    creator_leaderboard = _build_creator_leaderboard(all_videos, clip_matrix)
+    time_performance = _build_time_performance(all_videos)
+    duration_format_stats = _build_duration_and_format_stats(all_videos)
+    repurpose_opportunities = _find_repurpose_opportunities(niche, platforms, contents)
 
     summary = {
         "total_followers": sum(
@@ -1057,6 +1503,8 @@ def get_niche_analytics(niche: str, force: bool = False) -> dict[str, Any]:
         ),
         "total_likes": sum(_safe_int(p.get("recent_likes")) for p in platforms.values()),
         "total_comments": sum(_safe_int(p.get("recent_comments")) for p in platforms.values()),
+        "total_shares": sum(_safe_int(v.get("shares")) for v in all_videos),
+        "total_saved": sum(_safe_int(v.get("saved")) for v in all_videos),
         "total_videos_fetched": len(all_videos),
     }
 
@@ -1067,9 +1515,13 @@ def get_niche_analytics(niche: str, force: bool = False) -> dict[str, Any]:
         "platforms": platforms,
         "videos": all_videos,
         "snapshots": snapshots,
-        "method_comparison": method_comparison,
+        "clip_matrix": clip_matrix,
+        "creator_leaderboard": creator_leaderboard,
+        "time_performance": time_performance,
+        "duration_format_stats": duration_format_stats,
         "repurpose_opportunities": repurpose_opportunities,
         "last_insight": db.get_analytics_insight(niche),
+        "insight_history": db.list_analytics_insight_history(niche, limit=10),
     }
     with _cache_lock:
         _analytics_cache[niche] = (now, result)

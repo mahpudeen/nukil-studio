@@ -16,6 +16,7 @@ import {
 import { api } from "../api";
 import type { ContentItem, PlatformTarget } from "../types";
 import { TikTokPublishModal } from "./TikTokPublishModal";
+import { MobileVideoPlayer } from "./MobileVideoPlayer";
 
 function formatWib(iso: string): string {
   if (!iso) return "-";
@@ -338,21 +339,21 @@ export function PublishedTab({
 
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#182235] p-3.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <div className="relative w-full sm:w-auto">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B]" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Cari judul, kreator, caption..."
-              className="w-56 rounded-xl border border-white/15 bg-[#121926] py-1.5 pr-3 pl-8 text-xs text-[#F8FAFC] placeholder-[#64748B]"
+              className="w-full rounded-xl border border-white/15 bg-[#121926] py-1.5 pr-3 pl-8 text-xs text-[#F8FAFC] placeholder-[#64748B] sm:w-56"
             />
           </div>
 
           <select
             value={nicheFilter}
             onChange={(e) => setNicheFilter(e.target.value as "all" | "podcast" | "gaming")}
-            className="rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC]"
+            className="flex-1 rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC] sm:flex-none"
           >
             <option value="all">Semua Niche</option>
             <option value="podcast">Podcast</option>
@@ -362,7 +363,7 @@ export function PublishedTab({
           <select
             value={mediaFilter}
             onChange={(e) => setMediaFilter(e.target.value as "all" | "video" | "photo")}
-            className="rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC]"
+            className="flex-1 rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC] sm:flex-none"
           >
             <option value="all">Semua Tipe</option>
             <option value="video">Video</option>
@@ -372,7 +373,7 @@ export function PublishedTab({
           <select
             value={methodFilter}
             onChange={(e) => setMethodFilter(e.target.value as "all" | "api" | "manual")}
-            className="rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC]"
+            className="flex-1 rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC] sm:flex-none"
           >
             <option value="all">Semua Metode</option>
             <option value="api">API</option>
@@ -392,7 +393,7 @@ export function PublishedTab({
       {/* Main 2-column Archive */}
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left List */}
-        <div className="space-y-2.5 lg:col-span-4">
+        <div className="max-h-64 space-y-2.5 overflow-y-auto pr-1 lg:col-span-4 lg:max-h-none lg:overflow-visible lg:pr-0">
           {filtered.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-white/15 bg-[#182235]/50 p-6 text-center text-sm text-[#94A3B8]">
               Belum ada konten published yang cocok dengan filter.
@@ -498,7 +499,7 @@ export function PublishedTab({
               )}
 
               {/* Preview + Links Card */}
-              <div className="grid gap-5 rounded-3xl border border-white/10 bg-[#182235] p-5 md:grid-cols-12">
+              <div className="grid gap-5 rounded-3xl border border-white/10 bg-[#182235] p-4 sm:p-5 md:grid-cols-12">
                 <div className="md:col-span-4">
                   {isPhotoDetail ? (
                     <>
@@ -506,7 +507,7 @@ export function PublishedTab({
                         key={`${detail.id}-${shownFile}-${ver}`}
                         src={`/api/contents/${detail.id}/files/${shownFile}?v=${ver}`}
                         alt={detail.title_hook}
-                        className="aspect-[4/5] w-full rounded-2xl border border-white/10 bg-black object-cover"
+                        className="mx-auto aspect-[4/5] w-full max-w-[280px] rounded-2xl border border-white/10 bg-black object-cover sm:max-w-full"
                       />
                       {slideFiles.length > 1 && (
                         <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
@@ -562,13 +563,10 @@ export function PublishedTab({
                     </>
                   ) : (
                     <>
-                      <video
+                      <MobileVideoPlayer
                         key={`${detail.id}-${ver}`}
-                        controls
-                        preload="metadata"
                         poster={detail.thumb ? `/api/contents/${detail.id}/files/${detail.thumb}?v=${ver}` : undefined}
                         src={`/api/contents/${detail.id}/files/${detail.file}?v=${ver}`}
-                        className="aspect-[9/16] w-full rounded-2xl border border-white/10 bg-black object-cover"
                       />
                       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-[#94A3B8]">

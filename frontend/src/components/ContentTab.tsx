@@ -22,6 +22,7 @@ import { api } from "../api";
 import type { ClipMeta, ContentItem, ContentStatus, JobLog, PhotoPostMeta, PlatformTarget, RenderOpts } from "../types";
 import { PhotoEditorCard } from "./PhotoEditorCard";
 import { TikTokPublishModal } from "./TikTokPublishModal";
+import { MobileVideoPlayer } from "./MobileVideoPlayer";
 
 const DEFAULT_RENDER_OPTS: RenderOpts = {
   jump_cut: true,
@@ -141,6 +142,10 @@ export function ContentTab({
   const [manualCleanup, setManualCleanup] = useState(true);
   const [manualBusy, setManualBusy] = useState(false);
   const [lastPublishedId, setLastPublishedId] = useState<string | null>(null);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleanupDays, setCleanupDays] = useState(7);
+  const [cleanupPreviewCount, setCleanupPreviewCount] = useState<number | null>(null);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
 
   const filtered = useMemo(() => {
@@ -471,6 +476,44 @@ export function ContentTab({
     }
   }
 
+  async function loadCleanupPreview(days: number) {
+    setCleanupBusy(true);
+    try {
+      const res = await api.cleanupStaleContents({
+        older_than_days: days,
+        niche: nicheFilter === "all" ? "" : nicheFilter,
+        dry_run: true,
+      });
+      setCleanupPreviewCount(res.matched_count ?? 0);
+    } catch (err) {
+      setBusyMsg(err instanceof Error ? err.message : "Gagal mengecek stok lama");
+    } finally {
+      setCleanupBusy(false);
+    }
+  }
+
+  async function handleRunCleanup() {
+    setCleanupBusy(true);
+    setBusyMsg("");
+    try {
+      const res = await api.cleanupStaleContents({
+        older_than_days: cleanupDays,
+        niche: nicheFilter === "all" ? "" : nicheFilter,
+        dry_run: false,
+      });
+      setBusyMsg(
+        `Stok dibersihkan: ${res.deleted_count ?? 0} konten dihapus · hemat ${res.freed_mb ?? 0} MB.`
+      );
+      setCleanupOpen(false);
+      setCleanupPreviewCount(null);
+      onRefresh();
+    } catch (err) {
+      setBusyMsg(err instanceof Error ? err.message : "Gagal membersihkan stok lama");
+    } finally {
+      setCleanupBusy(false);
+    }
+  }
+
   const ver = detail?.clip?.rev || 1;
   const isJobBusy = detail?.job_status === "running" || detail?.job_status === "uploading";
   const isPublishing = detail?.status === "publishing";
@@ -480,21 +523,21 @@ export function ContentTab({
     <div className="space-y-5">
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#182235] p-3.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <div className="relative w-full sm:w-auto">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B]" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Cari judul, kreator, caption..."
-              className="w-56 rounded-xl border border-white/15 bg-[#121926] py-1.5 pr-3 pl-8 text-xs text-[#F8FAFC] placeholder-[#64748B]"
+              className="w-full rounded-xl border border-white/15 bg-[#121926] py-1.5 pr-3 pl-8 text-xs text-[#F8FAFC] placeholder-[#64748B] sm:w-56"
             />
           </div>
 
           <select
             value={nicheFilter}
             onChange={(e) => setNicheFilter(e.target.value as "all" | "podcast" | "gaming")}
-            className="rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC]"
+            className="flex-1 rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC] sm:flex-none"
           >
             <option value="all">Semua Niche</option>
             <option value="podcast">Podcast</option>
@@ -504,7 +547,7 @@ export function ContentTab({
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as "all" | ContentStatus)}
-            className="rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC]"
+            className="flex-1 rounded-xl border border-white/15 bg-[#121926] px-3 py-1.5 text-xs font-bold text-[#F8FAFC] sm:flex-none"
           >
             <option value="all">Semua Status</option>
             <option value="saved">Saved</option>
@@ -514,7 +557,18 @@ export function ContentTab({
           </select>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !cleanupOpen;
+              setCleanupOpen(next);
+              if (next) loadCleanupPreview(cleanupDays);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-xs font-bold text-rose-200 hover:bg-rose-500/20"
+          >
+            <Trash2 className="h-3.5 w-3.5" /> Bersihkan Stok
+          </button>
           <button
             type="button"
             onClick={onGoSchedule}
@@ -532,10 +586,53 @@ export function ContentTab({
         </div>
       </div>
 
+      {cleanupOpen && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-100">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="font-bold">Hapus stok Saved/Failed lebih lama dari:</span>
+            <select
+              value={cleanupDays}
+              onChange={(e) => {
+                const d = Number(e.target.value);
+                setCleanupDays(d);
+                loadCleanupPreview(d);
+              }}
+              className="rounded-lg border border-white/20 bg-[#121926] px-2.5 py-1 text-xs font-bold text-[#F8FAFC]"
+            >
+              <option value={3}>3 hari</option>
+              <option value={7}>7 hari</option>
+              <option value={14}>14 hari</option>
+            </select>
+            <span className="text-[#CBD5E1]">
+              {cleanupBusy
+                ? "Menghitung..."
+                : `${cleanupPreviewCount ?? 0} konten akan dihapus (Schedule & Published aman).`}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={cleanupBusy || !cleanupPreviewCount}
+              onClick={handleRunCleanup}
+              className="rounded-xl bg-rose-500 px-3.5 py-1.5 font-extrabold text-white hover:bg-rose-400 disabled:opacity-50"
+            >
+              Hapus Sekarang
+            </button>
+            <button
+              type="button"
+              onClick={() => setCleanupOpen(false)}
+              className="rounded-xl border border-white/20 px-3 py-1.5 font-semibold text-[#CBD5E1] hover:text-white"
+            >
+              Batal
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main 2-column Workspace */}
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left List */}
-        <div className="space-y-2.5 lg:col-span-4">
+        <div className="max-h-64 space-y-2.5 overflow-y-auto pr-1 lg:col-span-4 lg:max-h-none lg:overflow-visible lg:pr-0">
           {filtered.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-white/15 bg-[#182235]/50 p-6 text-center text-sm text-[#94A3B8]">
               Belum ada content tersimpan. Simpan klip dari tab <strong>Jobs</strong>.
@@ -639,7 +736,7 @@ export function ContentTab({
               )}
 
               {/* Preview + Publish / Schedule Card */}
-              <div className="grid gap-5 rounded-3xl border border-white/10 bg-[#182235] p-5 md:grid-cols-12">
+              <div className="grid gap-5 rounded-3xl border border-white/10 bg-[#182235] p-4 sm:p-5 md:grid-cols-12">
                 <div className="md:col-span-4">
                   {detail.media_type === "photo" || detail.media_type === "carousel" ? (
                     <>
@@ -647,7 +744,7 @@ export function ContentTab({
                         key={`${detail.id}-${ver}`}
                         src={`/api/contents/${detail.id}/files/${detail.file}?v=${ver}`}
                         alt={detail.title_hook}
-                        className="aspect-[4/5] w-full rounded-2xl border border-white/10 bg-black object-cover"
+                        className="mx-auto aspect-[4/5] w-full max-w-[280px] rounded-2xl border border-white/10 bg-black object-cover sm:max-w-full"
                       />
                       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-[#94A3B8]">
@@ -687,13 +784,10 @@ export function ContentTab({
                     </>
                   ) : (
                     <>
-                      <video
+                      <MobileVideoPlayer
                         key={`${detail.id}-${ver}`}
-                        controls
-                        preload="metadata"
                         poster={detail.thumb ? `/api/contents/${detail.id}/files/${detail.thumb}?v=${ver}` : undefined}
                         src={`/api/contents/${detail.id}/files/${detail.file}?v=${ver}`}
-                        className="aspect-[9/16] w-full rounded-2xl border border-white/10 bg-black object-cover"
                       />
                       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-[#94A3B8]">
@@ -792,58 +886,93 @@ export function ContentTab({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-[#CBD5E1]">
-                      {detail.media_type === "photo" || detail.media_type === "carousel" ? (
-                        <span className="flex items-center gap-1.5 text-[#64748B]" title="YouTube Shorts API hanya mendukung video MP4">
-                          YouTube (video only)
-                        </span>
-                      ) : (
-                        <label className="flex cursor-pointer items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={platforms.includes("youtube")}
-                            onChange={() => togglePlatform("youtube")}
-                            className="h-4 w-4 accent-[#FF8A00]"
-                          />
-                          YouTube Shorts
-                        </label>
-                      )}
-                      <label className="flex cursor-pointer items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={platforms.includes("facebook")}
-                          onChange={() => togglePlatform("facebook")}
-                          className="h-4 w-4 accent-[#08E8F8]"
-                        />
-                        {detail.media_type === "photo" || detail.media_type === "carousel"
-                          ? "Facebook Photo"
-                          : "Facebook Reels"}
-                      </label>
-                      <label className="flex cursor-pointer items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={platforms.includes("instagram")}
-                          onChange={() => togglePlatform("instagram")}
-                          className="h-4 w-4 accent-pink-500"
-                        />
-                        {detail.media_type === "carousel"
-                          ? "Instagram Carousel"
-                          : detail.media_type === "photo"
-                          ? "Instagram Photo"
-                          : "Instagram Reels"}
-                      </label>
-                      <label className="flex cursor-pointer items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={platforms.includes("tiktok")}
-                          onChange={() => togglePlatform("tiktok")}
-                          className="h-4 w-4 accent-white"
-                        />
-                        TikTok
-                      </label>
+                      {(() => {
+                        const blockedSet = new Set(detail.blocked_platforms || []);
+                        const isPhotoDetail =
+                          detail.media_type === "photo" || detail.media_type === "carousel";
+                        const ytBlocked = blockedSet.has("youtube");
+                        return (
+                          <>
+                            {isPhotoDetail ? (
+                              <span
+                                className="flex items-center gap-1.5 text-[#64748B]"
+                                title="YouTube Shorts hanya mendukung video MP4"
+                              >
+                                YouTube (video only)
+                              </span>
+                            ) : (
+                              <label
+                                className={`flex items-center gap-2 ${
+                                  ytBlocked ? "cursor-not-allowed text-rose-300/80" : "cursor-pointer"
+                                }`}
+                                title={ytBlocked ? "Diblokir oleh aturan kreator/copyright" : undefined}
+                              >
+                                <input
+                                  type="checkbox"
+                                  disabled={ytBlocked}
+                                  checked={!ytBlocked && platforms.includes("youtube")}
+                                  onChange={() => togglePlatform("youtube")}
+                                  className="h-4 w-4 accent-[#FF8A00]"
+                                />
+                                <span className={ytBlocked ? "line-through" : ""}>YouTube Shorts</span>
+                                {ytBlocked && (
+                                  <span className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-200">
+                                    Diblokir
+                                  </span>
+                                )}
+                              </label>
+                            )}
+                            {(
+                              [
+                                [
+                                  "facebook",
+                                  isPhotoDetail ? "Facebook Photo" : "Facebook Reels",
+                                  "accent-[#08E8F8]",
+                                ],
+                                [
+                                  "instagram",
+                                  detail.media_type === "carousel"
+                                    ? "Instagram Carousel"
+                                    : detail.media_type === "photo"
+                                    ? "Instagram Photo"
+                                    : "Instagram Reels",
+                                  "accent-pink-500",
+                                ],
+                                ["tiktok", "TikTok", "accent-white"],
+                              ] as const
+                            ).map(([pk, label, acc]) => {
+                              const b = blockedSet.has(pk);
+                              return (
+                                <label
+                                  key={pk}
+                                  className={`flex items-center gap-2 ${
+                                    b ? "cursor-not-allowed text-rose-300/80" : "cursor-pointer"
+                                  }`}
+                                  title={b ? "Diblokir oleh aturan kreator/copyright" : undefined}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    disabled={b}
+                                    checked={!b && platforms.includes(pk)}
+                                    onChange={() => togglePlatform(pk)}
+                                    className={`h-4 w-4 ${acc}`}
+                                  />
+                                  <span className={b ? "line-through" : ""}>{label}</span>
+                                  {b && (
+                                    <span className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-200">
+                                      Diblokir
+                                    </span>
+                                  )}
+                                </label>
+                              );
+                            })}
+                          </>
+                        );
+                      })()}
                     </div>
 
                     <div className="flex flex-wrap items-end gap-2.5">
-                      <div className="flex-1 min-w-[190px]">
+                      <div className="w-full min-w-0 flex-1 sm:min-w-[190px]">
                         <label className="text-[11px] font-semibold text-[#94A3B8]">
                           Waktu Jadwal (WIB)
                         </label>

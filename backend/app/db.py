@@ -143,6 +143,17 @@ def init_db() -> None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS analytics_insight_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                niche TEXT NOT NULL,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                model TEXT NOT NULL DEFAULT '',
+                tokens_used INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_insight_history_niche
+                ON analytics_insight_history (niche, id DESC);
+
             CREATE TABLE IF NOT EXISTS scan_cache (
                 niche TEXT PRIMARY KEY,
                 days INTEGER NOT NULL DEFAULT 2,
@@ -169,6 +180,10 @@ def init_db() -> None:
             "ALTER TABLE jobs ADD COLUMN photos_json TEXT NOT NULL DEFAULT '[]'",
             "ALTER TABLE jobs ADD COLUMN photo_analysis_json TEXT NOT NULL DEFAULT '{}'",
             "ALTER TABLE contents ADD COLUMN media_type TEXT NOT NULL DEFAULT 'video'",
+            "ALTER TABLE contents ADD COLUMN schedule_note TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE schedules ADD COLUMN videos_per_run INTEGER NOT NULL DEFAULT 3",
+            "ALTER TABLE schedules ADD COLUMN friday_videos_per_run INTEGER NOT NULL DEFAULT 6",
+            "ALTER TABLE schedules ADD COLUMN auto_cleanup_raw INTEGER NOT NULL DEFAULT 1",
         ):
             try:
                 conn.execute(ddl)
@@ -343,6 +358,15 @@ def list_schedules() -> list[dict[str, Any]]:
             d["enabled"] = bool(d["enabled"])
             d["auto_upload"] = bool(d["auto_upload"])
             d["planner"] = d.get("planner") or "auto"
+            d["videos_per_run"] = int(d.get("videos_per_run") or 3)
+            d["friday_videos_per_run"] = (
+                int(d["friday_videos_per_run"])
+                if d.get("friday_videos_per_run") is not None
+                else 6
+            )
+            d["auto_cleanup_raw"] = bool(
+                d["auto_cleanup_raw"] if d.get("auto_cleanup_raw") is not None else 1
+            )
             out.append(d)
         return out
 
@@ -356,13 +380,17 @@ def update_schedule(
     auto_upload: bool,
     max_clips: int,
     planner: str = "auto",
+    videos_per_run: int = 3,
+    friday_videos_per_run: int = 6,
+    auto_cleanup_raw: bool = True,
 ) -> dict[str, Any] | None:
     clean_planner = planner if planner in ("auto", "agy") else "auto"
     with _lock, _connect() as conn:
         conn.execute(
             """
             UPDATE schedules
-            SET enabled = ?, days = ?, hour = ?, minute = ?, auto_upload = ?, max_clips = ?, planner = ?
+            SET enabled = ?, days = ?, hour = ?, minute = ?, auto_upload = ?, max_clips = ?,
+                planner = ?, videos_per_run = ?, friday_videos_per_run = ?, auto_cleanup_raw = ?
             WHERE niche = ?
             """,
             (
@@ -373,6 +401,9 @@ def update_schedule(
                 1 if auto_upload else 0,
                 int(max_clips),
                 clean_planner,
+                max(1, min(10, int(videos_per_run))),
+                max(0, min(12, int(friday_videos_per_run))),
+                1 if auto_cleanup_raw else 0,
                 niche,
             ),
         )
@@ -383,6 +414,15 @@ def update_schedule(
         d["enabled"] = bool(d["enabled"])
         d["auto_upload"] = bool(d["auto_upload"])
         d["planner"] = d.get("planner") or "auto"
+        d["videos_per_run"] = int(d.get("videos_per_run") or 3)
+        d["friday_videos_per_run"] = (
+            int(d["friday_videos_per_run"])
+            if d.get("friday_videos_per_run") is not None
+            else 6
+        )
+        d["auto_cleanup_raw"] = bool(
+            d["auto_cleanup_raw"] if d.get("auto_cleanup_raw") is not None else 1
+        )
         return d
 
 
@@ -426,6 +466,7 @@ def _row_to_content(row: sqlite3.Row) -> dict[str, Any]:
         except json.JSONDecodeError:
             d[dst] = default
     d["media_type"] = str(d.get("media_type") or "video")
+    d["schedule_note"] = str(d.get("schedule_note") or "")
     return d
 
 
@@ -439,11 +480,20 @@ def upsert_content_from_clip(job: dict[str, Any], clip: dict[str, Any]) -> dict[
     media_type = str(clip.get("media_type") or "video")
     if media_type not in ("video", "photo", "carousel"):
         media_type = "video"
-    default_platforms = (
-        ["facebook", "instagram"]
+    creator_slug = str(clip.get("creator_slug") or job.get("creator_slug") or "")
+    creator_name = str(clip.get("creator_name") or "")
+    blocked: set[str] = set()
+    try:
+        from . import creators as _creators
+        blocked = set(_creators.get_blocked_platforms(niche, creator_slug, creator_name))
+    except Exception:
+        blocked = set()
+    base_platforms = (
+        ["facebook", "instagram", "tiktok"]
         if media_type in ("photo", "carousel")
-        else ["youtube", "facebook"]
+        else ["youtube", "facebook", "instagram", "tiktok"]
     )
+    default_platforms = [p for p in base_platforms if p not in blocked] or ["facebook"]
     default_file = f"{clip_id}_01.jpg" if media_type in ("photo", "carousel") else f"{clip_id}.mp4"
     clip_fields = (
         str(clip.get("title_hook") or clip.get("headline") or clip_id).strip(),
@@ -773,13 +823,70 @@ def save_analytics_insight(niche: str, insight: dict[str, Any], model: str, toke
             """,
             (niche, payload, model, int(tokens_used), ts),
         )
+        cur = conn.execute(
+            """
+            INSERT INTO analytics_insight_history (niche, payload_json, model, tokens_used, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (niche, payload, model, int(tokens_used), ts),
+        )
+        new_id = int(cur.lastrowid or 0)
+        conn.execute(
+            """
+            DELETE FROM analytics_insight_history
+            WHERE niche = ? AND id NOT IN (
+                SELECT id FROM analytics_insight_history
+                WHERE niche = ?
+                ORDER BY id DESC
+                LIMIT 20
+            )
+            """,
+            (niche, niche),
+        )
     return {
+        "id": new_id,
         "niche": niche,
         "insight": insight,
         "model": model,
         "tokens_used": int(tokens_used),
         "created_at": ts,
     }
+
+
+def list_analytics_insight_history(niche: str, limit: int = 10) -> list[dict[str, Any]]:
+    with _lock, _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, niche, payload_json, model, tokens_used, created_at
+            FROM analytics_insight_history
+            WHERE niche = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (niche, max(1, min(int(limit), 50))),
+        ).fetchall()
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        d = dict(row)
+        try:
+            insight = json.loads(d.pop("payload_json") or "{}")
+        except json.JSONDecodeError:
+            insight = {}
+        items.append(
+            {
+                "id": int(d["id"]),
+                "niche": d["niche"],
+                "insight": insight,
+                "model": d.get("model") or "",
+                "tokens_used": int(d.get("tokens_used") or 0),
+                "created_at": d.get("created_at") or "",
+            }
+        )
+    if not items:
+        legacy = get_analytics_insight(niche)
+        if legacy:
+            items.append({"id": 0, **legacy})
+    return items
 
 
 def save_scan_cache(niche: str, days: int, items: list[dict[str, Any]]) -> dict[str, Any]:

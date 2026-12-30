@@ -1,6 +1,5 @@
 import type {
   AnalyticsInsightRecord,
-  AnalyticsMethodComparison,
   AnalyticsResponse,
   ClipMeta,
   ContentItem,
@@ -148,10 +147,15 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  runScheduleNow: (niche: Niche) =>
-    req<{ enqueued: boolean; reason?: string; job?: Job }>(`/api/schedules/${niche}/run-now`, {
-      method: "POST",
-    }),
+  runScheduleNow: (niche: Niche, count?: number) =>
+    req<{ enqueued: boolean; count?: number; reason?: string; job?: Job; jobs?: Job[] }>(
+      `/api/schedules/${niche}/run-now`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(count ? { count } : {}),
+      }
+    ),
 
   uploadCookies: (file: File) => {
     const fd = new FormData();
@@ -266,15 +270,58 @@ export const api = {
       { method: "POST" }
     ),
 
-  scheduleContent: (contentId: string, scheduledAt: string, platforms: PlatformTarget[], force = false) =>
+  scheduleContent: (
+    contentId: string,
+    scheduledAt: string,
+    platforms: PlatformTarget[],
+    force = false,
+    scheduleNote?: string
+  ) =>
     req<ContentItem>(`/api/contents/${contentId}/schedule`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scheduled_at: scheduledAt, platforms, force }),
+      body: JSON.stringify({
+        scheduled_at: scheduledAt,
+        platforms,
+        force,
+        ...(scheduleNote !== undefined ? { schedule_note: scheduleNote } : {}),
+      }),
     }),
 
   unscheduleContent: (contentId: string) =>
     req<ContentItem>(`/api/contents/${contentId}/unschedule`, { method: "POST" }),
+
+  swapScheduleContent: (oldId: string, replacement_id: string, schedule_note?: string) =>
+    req<{ ok: boolean; old: ContentItem; replacement: ContentItem }>(
+      `/api/contents/${oldId}/swap-schedule`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          replacement_id,
+          ...(schedule_note !== undefined ? { schedule_note } : {}),
+        }),
+      }
+    ),
+
+  cleanupStaleContents: (body: {
+    older_than_days: number;
+    niche?: "" | Niche;
+    dry_run?: boolean;
+  }) =>
+    req<{
+      ok: boolean;
+      dry_run: boolean;
+      older_than_days: number;
+      matched_count?: number;
+      deleted_count?: number;
+      freed_mb?: number;
+      items?: { id: string; niche: Niche; status: string; title_hook: string; created_at: string }[];
+    }>("/api/contents/cleanup-stale", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
 
   markContentManualPublished: (
     contentId: string,
@@ -359,29 +406,13 @@ export const api = {
   getAnalytics: (niche: Niche, force = false) =>
     req<AnalyticsResponse>(`/api/analytics?niche=${niche}&force=${force ? "true" : "false"}`),
 
-  setAnalyticsVideoMethod: (body: {
-    niche: Niche;
-    platform: "youtube" | "facebook" | "instagram" | "tiktok";
-    video_id: string;
-    method: "api" | "manual" | "";
-  }) =>
-    req<{
-      ok: boolean;
-      niche: Niche;
-      platform: string;
-      video_id: string;
-      method: string;
-      method_comparison: AnalyticsMethodComparison | null;
-    }>("/api/analytics/video-method", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
-
   getDashboard: () => req<DashboardSummary>("/api/dashboard"),
 
   runAnalyticsInsight: (niche: Niche) =>
-    req<AnalyticsInsightRecord & { ok: boolean }>(`/api/analytics/ai-insight?niche=${niche}`, {
-      method: "POST",
-    }),
+    req<AnalyticsInsightRecord & { ok: boolean; insight_history?: AnalyticsInsightRecord[] }>(
+      `/api/analytics/ai-insight?niche=${niche}`,
+      {
+        method: "POST",
+      }
+    ),
 };

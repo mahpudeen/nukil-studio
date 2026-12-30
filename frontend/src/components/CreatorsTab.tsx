@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Loader2, Pencil, Plus, Search, Sparkles, Trash2, Users, X } from "lucide-react";
 import { api } from "../api";
-import type { CreatorItem, Niche } from "../types";
+import type { CreatorItem, Niche, PlatformTarget } from "../types";
+
+const ALL_PLATFORMS: { key: PlatformTarget; label: string; short: string }[] = [
+  { key: "youtube", label: "YouTube Shorts", short: "YT" },
+  { key: "facebook", label: "Facebook Reels", short: "FB" },
+  { key: "instagram", label: "Instagram Reels", short: "IG" },
+  { key: "tiktok", label: "TikTok", short: "TT" },
+];
 
 const EMPTY_FORM = (niche: Niche): CreatorItem => ({
   name: "",
@@ -17,6 +24,7 @@ const EMPTY_FORM = (niche: Niche): CreatorItem => ({
   tags: niche === "podcast" ? ["podcast"] : ["gaming"],
   default_layout: niche === "podcast" ? "face" : "split",
   tabs: niche === "podcast" ? ["videos"] : ["videos", "streams"],
+  blocked_platforms: [],
   active: true,
 });
 
@@ -89,6 +97,7 @@ export function CreatorsTab() {
     setEditingSlug(item.slug);
     setForm({
       ...item,
+      blocked_platforms: item.blocked_platforms || [],
       socials: {
         youtube: item.socials.youtube || "",
         instagram: item.socials.instagram || "",
@@ -111,6 +120,14 @@ export function CreatorsTab() {
       const has = prev.tabs.includes(tabName);
       const next = has ? prev.tabs.filter((t) => t !== tabName) : [...prev.tabs, tabName];
       return { ...prev, tabs: next.length ? next : ["videos"] };
+    });
+  }
+
+  function toggleBlockedPlatform(plat: PlatformTarget) {
+    setForm((prev) => {
+      const cur = prev.blocked_platforms || [];
+      const next = cur.includes(plat) ? cur.filter((p) => p !== plat) : [...cur, plat];
+      return { ...prev, blocked_platforms: next };
     });
   }
 
@@ -259,7 +276,7 @@ export function CreatorsTab() {
       {formOpen && (
         <form
           onSubmit={handleSubmit}
-          className="space-y-4 rounded-3xl border bg-[#182235] p-5 sm:p-6"
+          className="space-y-4 rounded-3xl border bg-[#182235] p-4 sm:p-6"
           style={{ borderColor: accent }}
         >
           <div className="flex items-center justify-between">
@@ -274,7 +291,7 @@ export function CreatorsTab() {
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="text-xs font-semibold text-[#94A3B8]">Handle / URL YouTube *</label>
-              <div className="mt-1 flex gap-2">
+              <div className="mt-1 flex flex-col gap-2 sm:flex-row">
                 <input
                   required
                   value={form.handle}
@@ -409,6 +426,39 @@ export function CreatorsTab() {
             </div>
           </div>
 
+          {/* Platform block rules */}
+          <div className="rounded-2xl border border-rose-500/25 bg-rose-500/5 p-4">
+            <p className="text-xs font-bold text-rose-200">
+              Blokir Upload di Platform (mis. Copyright)
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+              Platform yang dicentang tidak bisa dijadwalkan untuk kreator ini (juga otomatis dilewati oleh Analytics Repurpose &amp; <code className="text-[#CBD5E1]">/nukil plan</code>).
+            </p>
+            <div className="mt-2.5 flex flex-wrap gap-3 text-xs font-bold">
+              {ALL_PLATFORMS.map((p) => {
+                const blocked = (form.blocked_platforms || []).includes(p.key);
+                return (
+                  <label
+                    key={p.key}
+                    className={`flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 transition ${
+                      blocked
+                        ? "border-rose-400/50 bg-rose-500/20 text-rose-200"
+                        : "border-white/15 bg-[#121926] text-[#CBD5E1] hover:border-white/30"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={blocked}
+                      onChange={() => toggleBlockedPlatform(p.key)}
+                      className="h-3.5 w-3.5 accent-rose-500"
+                    />
+                    {p.label}
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="flex items-center gap-2 pt-1">
             <button
               type="submit"
@@ -503,6 +553,17 @@ export function CreatorsTab() {
                     </span>
                   ))}
                 </div>
+
+                {(item.blocked_platforms || []).length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    <span className="rounded-md border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-extrabold text-rose-200">
+                      ⛔ Blokir:{" "}
+                      {(item.blocked_platforms || [])
+                        .map((bp) => ALL_PLATFORMS.find((x) => x.key === bp)?.short || bp.toUpperCase())
+                        .join(", ")}
+                    </span>
+                  </div>
+                )}
 
                 {item.tags.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1">
