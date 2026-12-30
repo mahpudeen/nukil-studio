@@ -284,7 +284,7 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
 
       {loading && !data ? (
         <div className="rounded-2xl border border-white/10 bg-[#182235] px-6 py-16 text-center text-sm text-[#94A3B8]">
-          Menarik metrik terbaru dari YouTube, Facebook, & Instagram...
+          Menarik metrik terbaru dari YouTube, Facebook, Instagram, & TikTok...
         </div>
       ) : data ? (
         <>
@@ -298,7 +298,7 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
               <p className="mt-2 text-2xl font-black text-[#F8FAFC]">
                 {fmtNum(data.summary.total_followers)}
               </p>
-              <p className="mt-0.5 text-[11px] text-[#94A3B8]">YT + FB + IG</p>
+              <p className="mt-0.5 text-[11px] text-[#94A3B8]">YT + FB + IG + TikTok</p>
             </div>
             <div className="rounded-2xl border border-white/10 bg-[#182235] p-4">
               <div className="flex items-center gap-2 text-[11px] font-bold text-[#94A3B8]">
@@ -308,7 +308,7 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
               <p className="mt-2 text-2xl font-black text-[#F8FAFC]">
                 {fmtNum(data.summary.total_views)}
               </p>
-              <p className="mt-0.5 text-[11px] text-[#94A3B8]">YT Channel + 25 FB Reels</p>
+              <p className="mt-0.5 text-[11px] text-[#94A3B8]">YT + FB + IG + TikTok</p>
             </div>
             <div className="rounded-2xl border border-white/10 bg-[#182235] p-4">
               <div className="flex items-center gap-2 text-[11px] font-bold text-[#94A3B8]">
@@ -387,7 +387,9 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
                     <p className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-[11px] text-rose-200">
                       {p.error}
                     </p>
-                  ) : (
+                  ) : (() => {
+                    const hasViews = p.total_views !== null && p.total_views !== undefined;
+                    return (
                     <div className="mt-4 grid grid-cols-2 gap-y-2.5 text-xs">
                       <div>
                         <p className="text-[10px] font-semibold text-[#94A3B8]">Followers</p>
@@ -398,11 +400,11 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
                       </div>
                       <div>
                         <p className="text-[10px] font-semibold text-[#94A3B8]">
-                          {key === "instagram" ? "Likes (Recent)" : "Total Views"}
+                          {hasViews ? "Total Views" : "Likes (Recent)"}
                         </p>
                         <p className="font-extrabold text-[#F8FAFC]">
-                          {key === "instagram" ? fmtNum(p.recent_likes) : fmtNum(p.total_views)}
-                          {key !== "instagram" && deltaBadge(p.views_delta)}
+                          {hasViews ? fmtNum(p.total_views) : fmtNum(p.recent_likes)}
+                          {hasViews && deltaBadge(p.views_delta)}
                         </p>
                       </div>
                       <div>
@@ -411,14 +413,15 @@ export function AnalyticsTab({ onOpenContent }: AnalyticsTabProps) {
                       </div>
                       <div>
                         <p className="text-[10px] font-semibold text-[#94A3B8]">
-                          {key === "instagram" ? "Komentar" : "Avg Views"}
+                          {hasViews ? "Avg Views" : "Komentar"}
                         </p>
                         <p className="font-bold text-[#CBD5E1]">
-                          {key === "instagram" ? fmtNum(p.recent_comments) : fmtNum(p.avg_views)}
+                          {hasViews ? fmtNum(p.avg_views) : fmtNum(p.recent_comments)}
                         </p>
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
 
                   {p.note && (
                     <p className="mt-3 border-t border-white/5 pt-2.5 text-[10px] leading-relaxed text-[#94A3B8]">

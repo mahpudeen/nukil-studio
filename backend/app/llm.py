@@ -513,7 +513,7 @@ Ringkasan Platform:
 Sampel Performa Video ({len(sampled)} dari total {len(videos)} konten terbaru):
 {chr(10).join(video_lines) if video_lines else "(belum ada data video)"}
 
-Catatan: Instagram belum menyertakan views/reach karena butuh izin instagram_manage_insights; TikTok belum menyertakan metrik Display API. Jangan mengarang angka yang tidak ada.
+Catatan: Gunakan hanya angka yang tersedia di data di atas (jika ada metrik bernilai "-", artinya belum tersedia dari API — jangan mengarang angka).
 
 Balas HANYA JSON valid dengan struktur persis ini (Bahasa Indonesia):
 {{
@@ -531,7 +531,8 @@ Balas HANYA JSON valid dengan struktur persis ini (Bahasa Indonesia):
   "platform_tips": {{
     "youtube": "Saran spesifik YouTube Shorts",
     "facebook": "Saran spesifik Facebook Reels",
-    "instagram": "Saran spesifik Instagram Reels"
+    "instagram": "Saran spesifik Instagram Reels",
+    "tiktok": "Saran spesifik TikTok"
   }}
 }}
 """.strip()

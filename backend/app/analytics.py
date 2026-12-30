@@ -390,6 +390,30 @@ def _fetch_facebook(niche: str) -> dict[str, Any]:
         return res
 
 
+def _fetch_ig_media_insights(client: httpx.Client, media_id: str, page_token: str) -> dict[str, int]:
+    for metric in ("views,reach,saved,shares,total_interactions", "views,reach", "reach"):
+        try:
+            ir = client.get(
+                f"{GRAPH_API}/{media_id}/insights",
+                params={"metric": metric, "access_token": page_token},
+            )
+            if ir.status_code != 200:
+                continue
+            out: dict[str, int] = {}
+            for item in ir.json().get("data") or []:
+                name = str(item.get("name") or "")
+                if not name:
+                    continue
+                vals = item.get("values") or []
+                raw_val = vals[0].get("value") if vals and isinstance(vals[0], dict) else item.get("value")
+                out[name] = _safe_int(raw_val)
+            if out:
+                return out
+        except Exception:
+            continue
+    return {}
+
+
 def _fetch_instagram(niche: str) -> dict[str, Any]:
     tok = _read_json(settings.facebook_config_dir(niche) / "token.json")
     page_id = str(tok.get("pageId") or "")
@@ -420,7 +444,7 @@ def _fetch_instagram(niche: str) -> dict[str, Any]:
             mr = client.get(
                 f"{GRAPH_API}/{ig_id}/media",
                 params={
-                    "fields": "id,caption,media_type,media_product_type,permalink,thumbnail_url,timestamp,like_count,comments_count",
+                    "fields": "id,caption,media_type,media_product_type,permalink,thumbnail_url,media_url,timestamp,like_count,comments_count",
                     "limit": 25,
                     "access_token": page_token,
                 },
@@ -429,22 +453,55 @@ def _fetch_instagram(niche: str) -> dict[str, Any]:
                 raise RuntimeError(_extract_meta_error(mr))
             raw_media = mr.json().get("data") or []
 
+            media_ids = [str(d.get("id") or "") for d in raw_media if d.get("id")]
+            ins_by_id: dict[str, dict[str, int]] = {}
+            if media_ids:
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    futures = {
+                        mid: pool.submit(_fetch_ig_media_insights, client, mid, page_token)
+                        for mid in media_ids
+                    }
+                    for mid, fut in futures.items():
+                        try:
+                            ins_by_id[mid] = fut.result()
+                        except Exception:
+                            ins_by_id[mid] = {}
+
         videos: list[dict[str, Any]] = []
         for d in raw_media:
+            mid = str(d.get("id") or "")
             cap = str(d.get("caption") or "")
+            likes = _safe_int(d.get("like_count"))
+            comments = _safe_int(d.get("comments_count"))
+            ins = ins_by_id.get(mid) or {}
+            views = ins.get("views")
+            reach = ins.get("reach")
+            shares = ins.get("shares")
+            saved = ins.get("saved")
+            if views is not None:
+                eng: float | None = (
+                    round(((likes + comments + (shares or 0) + (saved or 0)) / views) * 100, 2)
+                    if views > 0
+                    else 0.0
+                )
+            else:
+                eng = None
             videos.append(
                 {
-                    "id": str(d.get("id") or ""),
+                    "id": mid,
                     "platform": "instagram",
                     "title": _first_line_title(cap, "Instagram Reel"),
                     "published_at": str(d.get("timestamp") or ""),
                     "duration_sec": None,
-                    "thumbnail_url": str(d.get("thumbnail_url") or ""),
+                    "thumbnail_url": str(d.get("thumbnail_url") or d.get("media_url") or ""),
                     "url": str(d.get("permalink") or ""),
-                    "views": None,
-                    "likes": _safe_int(d.get("like_count")),
-                    "comments": _safe_int(d.get("comments_count")),
-                    "engagement_rate": None,
+                    "views": views,
+                    "reach": reach,
+                    "shares": shares,
+                    "saved": saved,
+                    "likes": likes,
+                    "comments": comments,
+                    "engagement_rate": eng,
                     "caption": cap[:300],
                 }
             )
@@ -452,6 +509,22 @@ def _fetch_instagram(niche: str) -> dict[str, Any]:
         username = str(ig.get("username") or "")
         recent_likes = sum(_safe_int(v["likes"]) for v in videos)
         recent_comments = sum(_safe_int(v["comments"]) for v in videos)
+        videos_with_views = [v for v in videos if v["views"] is not None]
+        if videos_with_views:
+            recent_views = sum(_safe_int(v["views"]) for v in videos_with_views)
+            total_views: int | None = recent_views
+            avg_views: int | None = round(recent_views / len(videos_with_views))
+            note = f"Total views dihitung dari {len(videos_with_views)} konten IG terbaru."
+        elif videos:
+            recent_views = 0
+            total_views = None
+            avg_views = None
+            note = "Views/reach IG butuh izin tambahan instagram_manage_insights; saat ini menampilkan followers, likes, dan comments."
+        else:
+            recent_views = 0
+            total_views = 0
+            avg_views = 0
+            note = ""
         return {
             "platform": "instagram",
             "connected": True,
@@ -461,15 +534,15 @@ def _fetch_instagram(niche: str) -> dict[str, Any]:
             "profile_url": f"https://www.instagram.com/{username}/" if username else "",
             "followers": _safe_int(ig.get("followers_count")),
             "followers_delta": None,
-            "total_views": None,
+            "total_views": total_views,
             "views_delta": None,
             "video_count": _safe_int(ig.get("media_count")),
-            "recent_views": 0,
+            "recent_views": recent_views,
             "recent_likes": recent_likes,
             "recent_comments": recent_comments,
-            "avg_views": None,
+            "avg_views": avg_views,
             "videos": videos,
-            "note": "Views/reach IG butuh izin tambahan instagram_manage_insights; saat ini menampilkan followers, likes, dan comments.",
+            "note": note,
             "error": "",
         }
     except Exception as exc:
