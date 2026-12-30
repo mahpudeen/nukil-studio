@@ -211,12 +211,11 @@ def _format_segments(transcript_path: Path) -> str:
     return "\n".join(lines)
 
 
-def _download_slices(url: str, workdir: Path, clips: list[dict[str, Any]], log_cb: LogFn, job_id: str | None = None) -> list[dict[str, Any]]:
+def _download_slices(url: str, workdir: Path, clips: list[dict[str, Any]], log_cb: LogFn, job_id: str | None = None, force: bool = False) -> list[dict[str, Any]]:
     clips_dir = workdir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
     audio_path = workdir / "source" / "vod_audio.m4a"
-    if not audio_path.exists():
-        raise FileNotFoundError(f"Audio sumber tidak ditemukan: {audio_path}")
+    has_local_audio = audio_path.exists() and audio_path.stat().st_size > 0
 
     ranges: list[tuple[dict[str, Any], int, int]] = []
     for c in clips:
@@ -224,28 +223,39 @@ def _download_slices(url: str, workdir: Path, clips: list[dict[str, Any]], log_c
         e0 = int(float(c["end"])) + 3
         ranges.append((c, s0, e0))
 
-    cached_sliced: list[dict[str, Any]] = []
-    all_raw_cached = True
-    for idx, (c, s0, e0) in enumerate(ranges, 1):
-        cid = str(c.get("id") or f"clip{idx:02d}")
-        raw_path = clips_dir / f"{cid}_raw.mp4"
-        if raw_path.exists() and raw_path.stat().st_size > 0:
-            cached_sliced.append(
-                {
-                    "clip": c,
-                    "id": cid,
-                    "s0": s0,
-                    "rel_start": round(float(c["start"]) - s0, 2),
-                    "rel_end": round(float(c["end"]) - s0, 2),
-                    "raw_path": raw_path,
-                }
-            )
-        else:
-            all_raw_cached = False
-            break
-    if all_raw_cached and cached_sliced:
-        log_cb(f"Reuse {len(clips)} potongan video cache (*_raw.mp4).", "info")
-        return cached_sliced
+    if not force:
+        cached_sliced: list[dict[str, Any]] = []
+        all_raw_cached = True
+        for idx, (c, s0, e0) in enumerate(ranges, 1):
+            cid = str(c.get("id") or f"clip{idx:02d}")
+            raw_path = clips_dir / f"{cid}_raw.mp4"
+            expected_dur = max(1.0, (e0 - s0) - 2.5)
+            if raw_path.exists() and raw_path.stat().st_size > 0 and _probe_duration(raw_path) >= expected_dur:
+                cached_sliced.append(
+                    {
+                        "clip": c,
+                        "id": cid,
+                        "s0": s0,
+                        "rel_start": round(float(c["start"]) - s0, 2),
+                        "rel_end": round(float(c["end"]) - s0, 2),
+                        "raw_path": raw_path,
+                    }
+                )
+            else:
+                all_raw_cached = False
+                break
+        if all_raw_cached and cached_sliced:
+            log_cb(f"Reuse {len(clips)} potongan video cache (*_raw.mp4).", "info")
+            return cached_sliced
+    else:
+        for idx, (c, _s0, _e0) in enumerate(ranges, 1):
+            cid = str(c.get("id") or f"clip{idx:02d}")
+            raw_path = clips_dir / f"{cid}_raw.mp4"
+            if raw_path.exists():
+                try:
+                    raw_path.unlink()
+                except OSError:
+                    pass
 
     for fname in os.listdir(clips_dir):
         if fname.endswith("_vid.mp4") or fname.endswith("_vid.mp4.part"):
@@ -261,13 +271,23 @@ def _download_slices(url: str, workdir: Path, clips: list[dict[str, Any]], log_c
     for _c, s0, e0 in ranges:
         yt_cmd += ["--download-sections", f"*{s0}-{e0}"]
 
-    yt_cmd += [
-        "--force-keyframes-at-cuts",
-        "--downloader-args", "ffmpeg_i:-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
-        "-f", "bestvideo[height<=1080][protocol^=m3u8][vcodec^=avc]/best[height<=1080][protocol^=m3u8][vcodec^=avc]/best[height<=1080][protocol^=m3u8]/bestvideo[height<=1080][vcodec^=avc]",
-        "-o", str(clips_dir / "clip%(autonumber)02d_vid.%(ext)s"),
-        url,
-    ]
+    if has_local_audio:
+        yt_cmd += [
+            "--force-keyframes-at-cuts",
+            "--downloader-args", "ffmpeg_i:-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
+            "-f", "bestvideo[height<=1080][protocol^=m3u8][vcodec^=avc]/best[height<=1080][protocol^=m3u8][vcodec^=avc]/best[height<=1080][protocol^=m3u8]/bestvideo[height<=1080][vcodec^=avc]",
+            "-o", str(clips_dir / "clip%(autonumber)02d_vid.%(ext)s"),
+            url,
+        ]
+    else:
+        yt_cmd += [
+            "--force-keyframes-at-cuts",
+            "--downloader-args", "ffmpeg_i:-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
+            "-f", "bestvideo[height<=1080][vcodec^=avc]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[height<=1080]",
+            "--merge-output-format", "mp4",
+            "-o", str(clips_dir / "clip%(autonumber)02d_vid.%(ext)s"),
+            url,
+        ]
     code = _stream_cmd(yt_cmd, log_cb, job_id=job_id)
     if code != 0:
         raise RuntimeError(f"yt-dlp slice gagal (exit {code})")
@@ -282,14 +302,22 @@ def _download_slices(url: str, workdir: Path, clips: list[dict[str, Any]], log_c
         if not vid_path.exists():
             raise FileNotFoundError(f"Potongan video tidak ditemukan: {vid_auto}")
         raw_path = clips_dir / f"{cid}_raw.mp4"
-        ff_cmd = [
-            "ffmpeg", "-y", "-loglevel", "error",
-            "-i", str(vid_path),
-            "-ss", str(s0), "-t", str(e0 - s0), "-i", str(audio_path),
-            "-map", "0:v:0", "-map", "1:a:0",
-            "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-shortest",
-            str(raw_path),
-        ]
+        if has_local_audio:
+            ff_cmd = [
+                "ffmpeg", "-y", "-loglevel", "error",
+                "-i", str(vid_path),
+                "-ss", str(s0), "-t", str(e0 - s0), "-i", str(audio_path),
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-shortest",
+                str(raw_path),
+            ]
+        else:
+            ff_cmd = [
+                "ffmpeg", "-y", "-loglevel", "error",
+                "-i", str(vid_path),
+                "-c", "copy",
+                str(raw_path),
+            ]
         code = _stream_cmd(ff_cmd, log_cb, job_id=job_id)
         if code != 0:
             raise RuntimeError(f"ffmpeg mux gagal untuk {cid} (exit {code})")
@@ -1111,7 +1139,7 @@ def rerender_single_clip(
                 "start": min(c_start, hs_f) if hs_f is not None else c_start,
                 "end": max(c_end, he_f) if he_f is not None else c_end,
             }
-            sliced = _download_slices(job["source_url"], workdir, [slice_spec], log_cb, job_id=job_id)
+            sliced = _download_slices(job["source_url"], workdir, [slice_spec], log_cb, job_id=job_id, force=True)
             s0 = int(sliced[0]["s0"])
             use_src = Path(sliced[0]["raw_path"])
         else:

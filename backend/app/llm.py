@@ -271,6 +271,16 @@ def _clip_story_rules(niche: str) -> str:
     )
 
 
+def _hook_copy_rules() -> str:
+    return (
+        '- "headline" (muncul 2.6s awal, HURUF BESAR, maks 38 karakter): WAJIB open-loop curiosity hook '
+        "yang menahan jawaban, identitas, atau ending supaya penonton penasaran sampai akhir. "
+        "DILARANG membocorkan punchline, hasil akhir, atau identitas kejutan.\n"
+        '- "title_hook" & "alt_title_hook" (<= 88 karakter): WAJIB anti-spoiler dan open-loop pemicu retensi sampai akhir — '
+        "bangun konteks/konflik lalu tahan klimaksnya agar penonton wajib tonton sampai habis (hindari judul yang sudah membocorkan ending)."
+    )
+
+
 def pick_clips(
     niche: str,
     segments_text: str,
@@ -298,10 +308,8 @@ Aturan Keutuhan Cerita (WAJIB):
 {story_rules}
 
 Aturan Retention & Copy (WAJIB):
-1. "headline" (muncul 2.6s awal, huruf besar, maks 38 karakter) WAJIB ANTI-SPOILER (memicu penasaran/emosi, JANGAN bocorkan jawaban/ending).
-2. "title_hook" (<= 88 karakter) punchy untuk judul YT Shorts (anti-spoiler).
-3. "alt_title_hook" (<= 88 karakter) alternatif judul B anti-spoiler dengan angle berbeda untuk A/B testing.
-4. "pinned_comment": 1 kalimat komentar pertama pemicu debat/pilihan A vs B untuk di-pin.
+{_hook_copy_rules()}
+1. "pinned_comment": 1 kalimat komentar pertama pemicu debat/pilihan A vs B untuk di-pin.
 5. "caption" singkat relatable dan WAJIB diakhiri 1 pertanyaan pendek pemicu debat/komentar penonton. JANGAN tulis baris Sc: atau @handle (akan ditambahkan otomatis).
 6. "hashtags": 3-4 tag relevan huruf kecil termasuk "{brand_tag}". JANGAN masukkan #fyp, #shorts, #reels (total akhir maksimal 5 hashtag setelah tag platform ditambahkan).
 7. {"Opsional isi hook_start & hook_end (durasi 1.5-2.2 detik di DALAM rentang start..end, wajib dari momen/topik yang sama) untuk cold-open teaser bila puncak reaksi ada di tengah/akhir; jika tidak perlu isi null." if use_cold_open else "Set hook_start: null dan hook_end: null."}
@@ -362,7 +370,7 @@ Headline: {headline}
 Caption: {caption}
 
 Aturan:
-- "alt_title_hook": <= 85 karakter, angle berbeda dari Judul A, wajib ANTI-SPOILER (jangan bocorkan jawaban).
+- "alt_title_hook": <= 85 karakter, angle berbeda dari Judul A, wajib ANTI-SPOILER dan open-loop pemicu rasa penasaran sampai akhir (jangan bocorkan jawaban, identitas, atau ending).
 - "pinned_comment": 1 kalimat santai pemicu komentar dengan pilihan A vs B atau pertanyaan opini yang gampang dijawab.
 
 Balas HANYA JSON:
@@ -435,8 +443,8 @@ Aturan WAJIB:
    Set true jika mengubah headline, start, end, hook_start, hook_end, layout, render_opts, atau word_edits.
 3. Jika user meminta momen berbeda / geser timing, PILIH timestamp absolut yang BENAR-BENAR ada di daftar segmen transkrip kandidat di bawah (JANGAN mengarang detik di luar transkrip). Pastikan tetap memenuhi aturan keutuhan cerita berikut:
 {story_rules}
-4. "headline": huruf besar, <= 38 karakter, ANTI-SPOILER (memancing penasaran/konflik).
-5. "title_hook": <= 88 karakter, punchy.
+4. "headline": huruf besar, <= 38 karakter, open-loop curiosity hook yang menahan jawaban/identitas/ending supaya penonton penasaran sampai akhir (DILARANG bocorkan punchline/ending/identitas kejutan).
+5. "title_hook": <= 88 karakter, punchy, anti-spoiler dan open-loop — bangun konteks/konflik lalu tahan klimaksnya agar penonton wajib tonton sampai habis.
 6. "caption": singkat relatable, akhiri dengan 1 pertanyaan pemicu debat/komentar. JANGAN tulis baris Sc: atau @handle.
 7. "hashtags": 3-4 tag relevan huruf kecil termasuk "{brand_tag}" (tanpa #fyp/#shorts/#reels; total akhir maksimal 5 hashtag setelah tag platform ditambahkan).
 8. "layout": salah satu dari "face", "split", "blur", "center" (default {layout_default}).
@@ -636,9 +644,8 @@ Target Jumlah Klip Video: WAJIB pilih TEPAT {max_clips} klip terbaik dari kandid
 
 ATURAN KLIP VIDEO (WAJIB):
 {story_rules}
-1. "headline" (huruf besar, maks 38 karakter) ANTI-SPOILER.
-2. "title_hook" & "alt_title_hook" <= 88 karakter, anti-spoiler.
-3. "pinned_comment": 1 kalimat pemicu debat A vs B.
+{_hook_copy_rules()}
+1. "pinned_comment": 1 kalimat pemicu debat A vs B.
 4. "caption": singkat relatable diakhiri pertanyaan komentar. JANGAN tulis Sc: atau @handle.
 5. "hashtags": 3-4 tag relevan huruf kecil termasuk "{brand_tag}" (TANPA #fyp, #shorts, #reels).
 6. {"Opsional isi hook_start & hook_end (1.5-2.2 detik di dalam start..end, wajib dari momen/topik yang sama); jika tidak perlu isi null." if use_cold_open else "Set hook_start: null dan hook_end: null."}
@@ -836,7 +843,7 @@ Aturan Keutuhan Cerita (WAJIB):
 
 Aturan Retention & Copy (WAJIB):
 1. "start" dan "end" WAJIB di dalam rentang transkrip dan TIDAK overlap dengan klip existing di atas.
-2. "headline" (huruf besar, <= 38 karakter) & "title_hook"/"alt_title_hook" (<= 88 karakter) ANTI-SPOILER.
+2. "headline" (huruf besar, <= 38 karakter) & "title_hook"/"alt_title_hook" (<= 88 karakter) WAJIB open-loop curiosity hook & ANTI-SPOILER: tahan jawaban/identitas/ending agar penonton wajib tonton sampai habis (jangan bocorkan klimaks/identitas kejutan).
 3. "caption" singkat relatable diakhiri pertanyaan debat (TANPA Sc:/@handle).
 4. "hashtags": 3-4 tag base huruf kecil termasuk "{brand_tag}" (TANPA #fyp, #shorts, #reels).
 5. {"Opsional hook_start & hook_end (1.5-2.2s di dalam start..end, wajib dari momen/topik yang sama); null bila tidak perlu." if use_cold_open else "Set hook_start: null dan hook_end: null."}
