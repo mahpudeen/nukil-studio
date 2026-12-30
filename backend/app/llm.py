@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -105,13 +106,41 @@ def _call_provider_json(
     return _extract_json(content), tokens, f"{provider}/{model}"
 
 
+def _is_valid_clip_item(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    try:
+        float(item["start"])
+        float(item["end"])
+        return True
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _normalize_clip_list(parsed: Any) -> list[dict[str, Any]]:
+    """Accept raw array, wrapped dict (clips/items/moments/data/results), or single clip dict."""
+    if isinstance(parsed, list):
+        return [it for it in parsed if _is_valid_clip_item(it)]
+    if isinstance(parsed, dict):
+        for key in ("clips", "items", "moments", "data", "results"):
+            val = parsed.get(key)
+            if isinstance(val, list):
+                valid = [it for it in val if _is_valid_clip_item(it)]
+                if valid:
+                    return valid
+        if _is_valid_clip_item(parsed):
+            return [parsed]
+    return []
+
+
 def chat_json(
     system_prompt: str,
     user_prompt: str,
     max_tokens: int = 4096,
     temperature: float = 0.35,
+    validator: Callable[[Any], bool] | None = None,
 ) -> tuple[Any, int, str]:
-    """Panggil NBytes lalu failover otomatis ke KoboiLLM bila gagal."""
+    """Panggil NBytes lalu failover otomatis ke KoboiLLM bila gagal atau format tidak valid."""
     candidates = _build_candidates()
     if not candidates:
         raise RuntimeError("LLM_API_KEY maupun LLM_BACKUP_API_KEY belum diisi di .env")
@@ -119,7 +148,7 @@ def chat_json(
     errors: list[str] = []
     for provider, base_url, api_key, model in candidates:
         try:
-            return _call_provider_json(
+            parsed, tokens, label = _call_provider_json(
                 provider=provider,
                 base_url=base_url,
                 api_key=api_key,
@@ -129,6 +158,11 @@ def chat_json(
                 max_tokens=max_tokens,
                 temperature=temperature,
             )
+            if validator is not None and not validator(parsed):
+                snippet = json.dumps(parsed, ensure_ascii=False)[:140]
+                errors.append(f"{provider}/{model}: format tidak valid ({type(parsed).__name__}: {snippet})")
+                continue
+            return parsed, tokens, label
         except Exception as exc:
             errors.append(f"{provider}/{model}: {exc}")
             continue
@@ -235,7 +269,7 @@ def pick_clips(
 Niche: Nukil {niche.title()}
 Judul Sumber: {video_title}
 Kreator: {creator_name}
-Target Jumlah Klip: 1 sampai {max_clips} klip terbaik yang tidak tumpang tindih. Jangan memaksa {max_clips} jika hanya 1 momen benar-benar kuat.
+Target Jumlah Klip: 1 sampai {max_clips} klip terbaik yang tidak tumpang tindih. Jangan memaksa {max_clips} jika hanya 1 momen benar-benar kuat. WAJIB pilih minimal 1 klip terbaik dari kandidat yang ada (JANGAN balas array kosong []).
 
 Aturan Keutuhan Cerita (WAJIB):
 {story_rules}
@@ -272,10 +306,17 @@ Transkrip kandidat (dengan timestamp detik absolut):
 {segments_text[:18000]}
 """.strip()
 
-    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=4096, temperature=0.4)
-    if not isinstance(parsed, list) or not parsed:
+    parsed, tokens, model = chat_json(
+        system_prompt,
+        user_prompt,
+        max_tokens=4096,
+        temperature=0.4,
+        validator=lambda p: bool(_normalize_clip_list(p)),
+    )
+    clips = _normalize_clip_list(parsed)
+    if not clips:
         raise RuntimeError("Output LLM bukan array klip valid.")
-    return parsed[:max_clips], tokens, model
+    return clips[:max_clips], tokens, model
 
 
 def generate_ab_hooks(
@@ -636,11 +677,17 @@ Transkrip kandidat (timestamp detik absolut):
 {segments_text[:18000]}
 """.strip()
 
-    parsed, tokens, model = chat_json(system_prompt, user_prompt, max_tokens=4096, temperature=0.35)
+    parsed, tokens, model = chat_json(
+        system_prompt,
+        user_prompt,
+        max_tokens=4096,
+        temperature=0.35,
+        validator=lambda p: isinstance(p, dict) and bool(_normalize_clip_list(p.get("clips"))),
+    )
     if not isinstance(parsed, dict):
         raise RuntimeError("Output LLM bukan object clips+photo valid.")
-    raw_clips = parsed.get("clips")
-    if not isinstance(raw_clips, list) or not raw_clips:
+    raw_clips = _normalize_clip_list(parsed.get("clips"))
+    if not raw_clips:
         raise RuntimeError("Output LLM tidak berisi array klip valid.")
     analysis = parsed.get("photo_analysis")
     if not isinstance(analysis, dict):
